@@ -1,5 +1,5 @@
 # Rhino LAMP - Apache + PHP 8.5, MySQL 8.4 LTS, Redis 8, PostgreSQL 18, Python 3.14 (FastAPI), phpMyAdmin
-# Optional services are switched on with COMPOSE_PROFILES in .env (python, postgres, admin).
+# Optional services are switched on with COMPOSE_PROFILES in .env (python, postgres).
 
 name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}
 
@@ -160,17 +160,20 @@ services:
         required: false
     logging: *logging
 
-  # ---------------------------------------------------------------- phpMyAdmin (profile: admin, localhost only)
+  # ---------------------------------------------------------------- phpMyAdmin (always on, auto-login as root)
+  # No login page: anyone who can reach this port controls every database.
+  # Keep it bound to 127.0.0.1 and use an SSH tunnel. Never publish it.
   phpmyadmin:
     image: phpmyadmin:${PMA_VERSION:-5.2}
     container_name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}-phpmyadmin
-    profiles: ["admin"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:${PMA_PORT:-8080}:80"
     environment:
       PMA_HOST: mysql
       PMA_PORT: 3306
+      PMA_USER: root
+      PMA_PASSWORD: ${MYSQL_ROOT_PASSWORD}
       UPLOAD_LIMIT: ${PMA_UPLOAD_LIMIT:-256M}
       HIDE_PHP_VERSION: "true"
     depends_on:

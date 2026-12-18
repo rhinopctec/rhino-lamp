@@ -97,7 +97,7 @@ td:first-child{color:var(--muted);width:42%}.mono{font-family:ui-monospace,Conso
 </div></section>
 <section class="wide"><h2>Links</h2><table>
 <tr><td>Python API</td><td><a href="/api/status">/api/status</a> &middot; <a href="/api/docs">/api/docs</a> (docs shown when APP_ENV is not production)</td></tr>
-<tr><td>phpMyAdmin</td><td>http://127.0.0.1:<?= htmlspecialchars(getenv('PMA_PORT') ?: '8080') ?> on the server (profile "admin")</td></tr>
+<tr><td>phpMyAdmin</td><td>http://127.0.0.1:<?= htmlspecialchars(getenv('PMA_PORT') ?: '8080') ?> on the server only</td></tr>
 </table></section>
 </main>
 </body>

@@ -10,7 +10,7 @@ Based on [sprintcube/docker-compose-lamp](https://github.com/sprintcube/docker-c
 | Redis | **8.10** | Password required, AOF persistence, LRU eviction |
 | PostgreSQL | **18** | Optional (profile `postgres`) |
 | Python | **3.14** + FastAPI 0.168 | Optional (profile `python`), served at `/api/` |
-| phpMyAdmin | 5.2 | Optional (profile `admin`), localhost only, no auto-login |
+| phpMyAdmin | 5.2 | Always on, auto-logged in as root, localhost only |
 
 ## Installation
 
@@ -25,7 +25,7 @@ docker compose up -d
 // visit localhost
 ```
 
-The first `docker compose up -d` builds the PHP and Python images, which takes 3 to 6 minutes. Later starts take seconds. Run `docker compose ps` and wait until every service shows `(healthy)`.
+The first `docker compose up -d` builds the PHP and Python images, which takes 3 to 6 minutes. Later starts take seconds. Run `docker compose ps` and wait until every service shows `(healthy)`. phpMyAdmin has no health check, so it just shows `Up`.
 
 Your LAMP stack is now ready! Open `http://localhost` (or `http://<server-ip>`). From your own network you'll see the status page with versions, extensions and connections. Visitors from the internet only see "Rhino LAMP is running." Replace `www/` with your site.
 
@@ -40,7 +40,7 @@ Your LAMP stack is now ready! Open `http://localhost` (or `http://<server-ip>`).
 | Database | MySQL 8.0 with old native auth forced on | MySQL 8.4 LTS, modern auth (legacy switch documented) |
 | Passwords | `tiger` / `docker` | `CHANGE_ME` placeholders, or random 32-character passwords via `init-env.sh` |
 | Ports | MySQL, Redis, phpMyAdmin open on all interfaces | Databases and phpMyAdmin on 127.0.0.1 only |
-| phpMyAdmin | Always on, auto-logged in as root | Off by default, login required |
+| phpMyAdmin | Always on, auto-logged in as root | Always on, auto-logged in as root, but reachable only from the server itself |
 | Xdebug | Always installed | Off; enable with `INSTALL_XDEBUG=true` |
 | PHP config | Development | Production base + tuned overrides, errors logged not displayed |
 | Apache | Defaults | Version hidden, dotfiles and backups blocked, security headers, Cloudflare real IP |
@@ -79,9 +79,14 @@ Set `COMPOSE_PROFILES` in `.env` (comma separated), then `docker compose up -d`:
 
 - `python`: FastAPI app at `/api/`
 - `postgres`: PostgreSQL 18
-- `admin`: phpMyAdmin at `http://127.0.0.1:8080` on the server. From your PC use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 root@<server>`.
 
-> **phpMyAdmin 5.2.3 has unpatched CVEs** (CVE-2026-119427 SQL injection in Designer, CVE-2026-119561 WebAuthn 2FA bypass). Keep it on the `admin` profile, localhost only, and turn it off when you're done.
+## phpMyAdmin
+
+phpMyAdmin is always on at `http://127.0.0.1:8080` on the server and signs in as the MySQL root user automatically. From your PC, open an SSH tunnel with `ssh -L 8080:127.0.0.1:8080 root@<server>`, then go to `http://localhost:8080`.
+
+> **There is no login page.** Anyone who can reach phpMyAdmin, including other containers in this stack, has full control of every MySQL database. Keep it bound to 127.0.0.1 and never publish it through a tunnel or proxy. To turn it off, run `docker compose stop phpmyadmin`; the next `docker compose up -d` starts it again. To require a login, remove `PMA_USER` and `PMA_PASSWORD` from `docker-compose.yml`.
+>
+> **phpMyAdmin 5.2.3 has unpatched CVEs** (CVE-2026-119427 SQL injection in Designer, CVE-2026-119561 WebAuthn 2FA bypass), another reason to keep it off the network.
 
 ## Connecting from code
 

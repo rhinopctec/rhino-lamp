@@ -14,7 +14,7 @@ Visitors ──► Cloudflare ──tunnel──► Your Linux server
                                          ├─ Redis
                                          ├─ PostgreSQL          (optional)
                                          ├─ Python API at /api/ (optional)
-                                         └─ phpMyAdmin          (optional, server-only)
+                                         └─ phpMyAdmin          (server-only, no login)
                                      Databases never face the internet.
 ```
 
@@ -116,7 +116,7 @@ Move with the arrow keys. To save: **Ctrl+O**, **Enter**, then **Ctrl+X** to exi
 | Setting | What it does |
 |---|---|
 | `TZ` | Your time zone, e.g. `America/New_York`. Default `America/Chicago`. |
-| `COMPOSE_PROFILES` | Extras to start. Default `python,postgres`. Add `admin` for phpMyAdmin, or leave it empty for just the website + MySQL + Redis. |
+| `COMPOSE_PROFILES` | Extras to start. Default `python,postgres`. Leave it empty for just the website + MySQL + Redis + phpMyAdmin. |
 | `HTTP_PORT` | Change from 80 only if something else already uses port 80. |
 
 ⚠️ **Watch out:** don't change any password after step 8. The databases remember the first ones.
@@ -139,7 +139,7 @@ Give it a minute after step 8, then:
 docker compose ps
 ```
 
-✅ **You should see:** every line shows `(healthy)` in the STATUS column.
+✅ **You should see:** every line shows `(healthy)` in the STATUS column, except phpMyAdmin, which has no health check and just shows `Up`.
 
 ⚠️ **Watch out:** `(health: starting)`? Wait 30 seconds and run it again. `(unhealthy)` or `Exited`? See [Something went wrong](#something-went-wrong).
 
@@ -234,7 +234,7 @@ Run these from the Rhino LAMP folder. If you've logged out and back in, first ru
 | Get updates to Rhino LAMP | `git pull && docker compose up -d --build` |
 | Update to the newest base images | `docker compose pull && docker compose up -d --build` |
 | Open a MySQL console | `docker compose exec mysql mysql -uroot -p` |
-| Use phpMyAdmin (from your PC, with `admin` in `COMPOSE_PROFILES`) | `ssh -L 8080:127.0.0.1:8080 root@SERVER-IP`, then open `http://localhost:8080` |
+| Use phpMyAdmin (from your PC) | `ssh -L 8080:127.0.0.1:8080 root@SERVER-IP`, then open `http://localhost:8080`. It signs in as root by itself, so never open this port to your network. |
 | Stop everything (data is kept) | `docker compose down` |
 
 For everything else (extensions, Python packages, HTTPS certificates, migrating from sprintcube) see the [README](README.md).
