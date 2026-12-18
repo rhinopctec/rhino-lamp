@@ -149,12 +149,22 @@ show_addresses() {
 mysql_root() { dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'; }
 postgres_admin() { dc exec -T postgres sh -c 'exec psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'; }
 
+mysql_password_sql() { # mysql_password_sql USER NEW
+  printf "ALTER USER IF EXISTS '%s'%%' IDENTIFIED BY '%s';\n" "$1" "$2"
+  printf "ALTER USER IF EXISTS '%s'' IDENTIFIED BY '%s';\n" "$1" "$2"
+}
+
+mysql_password_sql() { # mysql_password_sql USER NEW
+  printf "ALTER USER IF EXISTS '%s'%%' IDENTIFIED BY '%s';\n" "$1" "$2"
+  printf "ALTER USER IF EXISTS '%s'' IDENTIFIED BY '%s';\n" "$1" "$2"
+}
+
 db_password() { # db_password KEY NEW: change a password inside the database itself
   local u
   case "$1" in
     MYSQL_ROOT_PASSWORD | MYSQL_PASSWORD)
       u=root; [ "$1" = MYSQL_PASSWORD ] && u="$(get MYSQL_USER)"
-      mysql_root <<< "ALTER USER IF EXISTS '$u'@'%' IDENTIFIED BY '$2'; ALTER USER IF EXISTS '$u'@'localhost' IDENTIFIED BY '$2'; FLUSH PRIVILEGES;" ;;
+      mysql_password_sql "$u" "$2" | mysql_root ;;
     POSTGRES_PASSWORD)
       postgres_admin <<< "ALTER USER \"$(get POSTGRES_USER)\" PASSWORD '$2';" >/dev/null ;;
   esac
@@ -325,8 +335,14 @@ Your backups: $(ls -d "$(get BACKUP_DIR)/$(project)"/20* 2>/dev/null || echo non
   dc stop phpmyadmin web
   if has_profile python; then dc stop app; fi
 
-  gzip -dc "$dir/mysql.sql.gz" | mysql_root || die "Restoring MySQL failed."
-  for k in MYSQL_PASSWORD MYSQL_ROOT_PASSWORD; do db_password "$k" "$(get "$k")"; done
+  # The backup also brings back its old passwords. Put today's back in the same session,
+  # because a new one could no longer sign in.
+  {
+    gzip -dc "$dir/mysql.sql.gz"
+    echo "FLUSH PRIVILEGES;"
+    mysql_password_sql "$(get MYSQL_USER)" "$(get MYSQL_PASSWORD)"
+    mysql_password_sql root "$(get MYSQL_ROOT_PASSWORD)"
+  } | mysql_root || die "Restoring MySQL failed."
   ok "MySQL"
   if has_profile postgres && [ -s "$dir/postgres.sql.gz" ]; then
     # The role we're signed in as can't be dropped or created again.
