@@ -33,6 +33,7 @@ services:
       TZ: ${TZ:-America/Chicago}
       APP_ENV: ${APP_ENV:-production}
       APACHE_DOCUMENT_ROOT: ${APACHE_DOCUMENT_ROOT:-/var/www/html}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
       XDEBUG_MODE: ${XDEBUG_MODE:-off}
       MYSQL_HOST: mysql
       MYSQL_DATABASE: ${MYSQL_DATABASE}

@@ -5,6 +5,8 @@ FROM php:${PHP_VERSION}-apache-trixie
 
 ARG INSTALL_XDEBUG=false
 ENV APACHE_DOCUMENT_ROOT=/var/www/html
+# Proxies allowed to set the visitor IP (besides Cloudflare's edge); see apache/remoteip.conf
+ENV TRUSTED_PROXIES=172.16.0.0/12
 
 # Extension installer: resolves build deps per PHP version and removes them afterwards
 COPY --from=mlocati/php-extension-installer:latest /usr/bin/install-php-extensions /usr/local/bin/
@@ -50,6 +52,7 @@ RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 # Apache modules and hardening
 COPY apache/security.conf /etc/apache2/conf-available/rhino-security.conf
 COPY apache/remoteip.conf /etc/apache2/conf-available/rhino-remoteip.conf
+COPY apache/cloudflare-ips.txt /etc/apache2/cloudflare-ips.txt
 RUN a2enmod rewrite headers ssl proxy proxy_http remoteip expires deflate \
  && a2enconf rhino-security rhino-remoteip \
  && mkdir -p /etc/apache2/ssl

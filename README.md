@@ -15,8 +15,8 @@ Based on [sprintcube/docker-compose-lamp](https://github.com/sprintcube/docker-c
 ## Installation
 
 ```shell
-git clone https://github.com/rhinopctec/rhino-lamp-v1.0.git
-cd rhino-lamp-v1.0/
+git clone https://github.com/rhinopctec/rhino-lamp.git
+cd rhino-lamp/
 cp sample.env .env
 // modify .env as needed: at minimum, replace every CHANGE_ME password
 docker compose up -d
@@ -103,7 +103,10 @@ Credentials are passed to PHP as environment variables (`getenv('MYSQL_PASSWORD'
 
 ## HTTPS
 
-- **Cloudflare Tunnel (recommended):** point a public hostname at `http://<server-ip>:80`. Real visitor IPs are logged automatically. Optionally set `HTTP_BIND=127.0.0.1` so the site is only reachable through the tunnel.
+- **Cloudflare Tunnel (recommended):** run `cloudflared` on the server and point a public hostname at `http://127.0.0.1:80`. Set `HTTP_BIND=127.0.0.1` so the site is only reachable through the tunnel. Real visitor IPs are logged automatically.
+  - If `cloudflared` runs on a different machine, add that machine's IP to `TRUSTED_PROXIES` in `.env` (space separated), then `docker compose up -d web`.
+  - Only Cloudflare's edge and `TRUSTED_PROXIES` may set the visitor IP. Anyone else's `CF-Connecting-IP` header is ignored, so visitors can't fake an IP or a private address to see the status page.
+- **Cloudflare proxy (orange cloud, no tunnel):** works as is. Cloudflare's IP ranges are in `bin/php/apache/cloudflare-ips.txt`; refresh them from [cloudflare.com/ips](https://www.cloudflare.com/ips/) now and then and rebuild with `docker compose up -d --build web`.
 - **Certificates on the server:** put `cert.pem` and `cert-key.pem` in `config/ssl/` and uncomment the `*:443` block in `config/apache/sites/000-default.conf`.
 
 ## Backups
@@ -111,7 +114,7 @@ Credentials are passed to PHP as environment variables (`getenv('MYSQL_PASSWORD'
 ```bash
 sh scripts/backup.sh            # writes backups/<timestamp>/, keeps 14 days
 crontab -e                     # nightly at 2:15 AM:
-15 2 * * * sh /root/docker/rhino-lamp-v1.0/scripts/backup.sh >> /var/log/rhino-lamp-backup.log 2>&1
+15 2 * * * sh /root/docker/rhino-lamp/scripts/backup.sh >> /var/log/rhino-lamp-backup.log 2>&1
 ```
 
 Each backup includes a copy of `.env`, so store the `backups/` folder securely (for example in your Veeam job).

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Backs up MySQL (all databases), PostgreSQL (if running) and the www folder.
 # Usage: sh scripts/backup.sh [days-to-keep]     Default keeps 14 days.
-# Cron:  15 2 * * * sh /root/docker/rhino-lamp-v1.0/scripts/backup.sh >> /var/log/rhino-lamp-backup.log 2>&1
+# Cron:  15 2 * * * sh /root/docker/rhino-lamp/scripts/backup.sh >> /var/log/rhino-lamp-backup.log 2>&1
 set -eu
 cd "$(dirname "$0")/.."
 KEEP_DAYS="${1:-14}"
