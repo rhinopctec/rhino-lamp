@@ -14,6 +14,8 @@ Based on [sprintcube/docker-compose-lamp](https://github.com/sprintcube/docker-c
 
 ## Installation
 
+New to Docker or Linux? Follow the step-by-step **[install guide](INSTALL.md)** instead. It covers server prep, Docker, the Cloudflare Tunnel, backups and common errors.
+
 ```shell
 git clone https://github.com/rhinopctec/rhino-lamp.git
 cd rhino-lamp/
