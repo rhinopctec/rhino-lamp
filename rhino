@@ -146,7 +146,7 @@ show_addresses() {
 
 # ----------------------------------------------------------------- databases
 
-mysql_root() { dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$@"' sh "$@"; }
+mysql_root() { dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'; }
 postgres_admin() { dc exec -T postgres sh -c 'exec psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'; }
 
 db_password() { # db_password KEY NEW: change a password inside the database itself
