@@ -144,6 +144,8 @@ Version 1 broke on a real server. Each failure is now designed out, and [tests/s
 | The backup reported success even when the database dump had failed | Every dump is checked, and a failed backup leaves nothing behind |
 | A setting was changed but never took effect | `./rhino set` applies it, and `./rhino doctor` compares the two |
 | Setup took a dozen pasted commands that depended on the right folder and container names | One command, which works from any folder |
+| An update could leave new files unreadable for the services that need them | The private file mode of a backup stays inside the backup, and an update repairs old installs |
+| One interrupted download ended the whole install | A failed build is tried again by itself |
 | Changes were published without being tested | Every push is installed and tested on GitHub |
 
 ## License

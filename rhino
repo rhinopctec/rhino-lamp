@@ -2,6 +2,7 @@
 # Rhino LAMP helper. Run ./rhino help for the list of commands.
 # It always works on the folder it lives in, whatever folder you run it from.
 set -euo pipefail
+umask 022
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 
 ok()   { printf '  ok    %s\n' "$*"; }
@@ -121,6 +122,15 @@ check_ports() {
   done
 }
 
+build_images() { # a build downloads a lot, and one dropped connection would end it
+  local i
+  for i in 1 2 3; do
+    if dc build "$@"; then return 0; fi
+    if [ "$i" -lt 3 ]; then echo "The build failed, often because a download was interrupted. Trying again ($i of 2)."; sleep 10; fi
+  done
+  die "Building failed three times. Check this server's internet connection and free space (df -h), then run the same command again."
+}
+
 start_all() {
   if ! dc up -d --wait --wait-timeout 300 --remove-orphans "$@"; then
     doctor || true
@@ -207,7 +217,7 @@ See 'Upgrading from version 1' in README.md to move them, or to start fresh: mv 
   fi
 
   step "Building and starting (3 to 6 minutes the first time)"
-  dc build
+  build_images
   # Recreate, so containers left from a deleted or re-cloned folder connect to this one.
   start_all --force-recreate
   step "Rhino LAMP is running"
@@ -251,7 +261,7 @@ set_settings() {
     done
   done
   step "Applying the change"
-  dc build -q
+  build_images -q
   start_all
   show_addresses
 }
@@ -271,15 +281,13 @@ restart() {
 
 status() { need_docker; need_env; dc ps -a --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'; echo; show_addresses; }
 
-backup() {
+backup() ( # in a subshell, so its private file mode doesn't reach anything that runs later
   need_docker; need_env
-  local root stamp dest tmp
   root="$(get BACKUP_DIR)/$(project)"
   stamp="$(date +%Y%m%d-%H%M%S)"; dest="$root/$stamp"; tmp="$root/.partial-$stamp"
   umask 077
   mkdir -p "$tmp" || die "Can't write to $root."
-  # shellcheck disable=SC2064 # expand now, $tmp is local
-  trap "rm -rf '$tmp'" EXIT
+  trap 'rm -rf "$tmp"' EXIT
   step "Backing up to $dest"
 
   running mysql || die "MySQL isn't running, so there is nothing to back up from. Run: ./rhino doctor"
@@ -305,7 +313,7 @@ backup() {
   trap - EXIT
   find "$root" -mindepth 1 -maxdepth 1 -type d -name '20[0-9][0-9][0-9][0-9][0-9][0-9]-*' -mtime "+$(get BACKUP_KEEP_DAYS)" -exec rm -rf {} +
   echo "Finished: $dest (keeping $(get BACKUP_KEEP_DAYS) days). It contains your passwords, so keep copies private."
-}
+)
 
 backup_nightly() {
   need_docker; need_env
@@ -365,9 +373,15 @@ update() {
 }
 
 finish_update() {
+  # Older versions downloaded updates with the backup's private file mode, which locked
+  # the website and the Python app out of their own files.
+  if [ -d .git ]; then
+    git ls-files -z | xargs -0 chmod a+rX
+    git ls-tree -rdz --name-only HEAD | xargs -0 chmod a+rX
+  fi
   need_files; check_env; check_ports set
   dc pull --ignore-buildable
-  dc build --pull
+  build_images --pull
   start_all --force-recreate
   step "Updated"
   show_addresses

@@ -115,4 +115,33 @@ refuses "Nothing was changed" ./rhino wipe
 ./rhino wipe --yes
 if docker volume inspect "${N}_mysql-data" >/dev/null 2>&1; then fail "wipe left the database"; fi
 pass "wipe"
+
+# Update a real install of the version that had the file mode bug, the way its users will
+OLD=bbf8be5
+git clone -q --bare "$SRC" "$TMP/up.git"
+git -C "$TMP/up.git" update-ref refs/heads/release "$(git -C "$SRC" rev-parse HEAD)"
+git clone -q -b release "$TMP/up.git" "$TMP/dev"
+git -C "$TMP/up.git" update-ref refs/heads/release "$OLD"
+cd /; rm -rf "$DIR"
+git clone -q -b release "$TMP/up.git" "$DIR"; cd "$DIR"
+./rhino install "COMPOSE_PROJECT_NAME=$N" "BACKUP_DIR=$TMP/backups"
+echo "main before" > www/index.php
+sql "CREATE TABLE t (v INT); INSERT INTO t VALUES (7);"
+release() { # publish a newer version that changes the Python app
+  mkdir -p "$TMP/dev/app/$1"; echo "# new" > "$TMP/dev/app/$1/file.py"; echo "# $1" >> "$TMP/dev/app/main.py"
+  git -C "$TMP/dev" add -A
+  git -C "$TMP/dev" -c user.name=test -c user.email=test@example.com commit -qm "$1"
+  git -C "$TMP/dev" push -q origin release
+}
+for v in from_old from_new; do
+  release "$v"; sleep 1; ./rhino update
+  [ -f "app/$v/file.py" ] || fail "the update didn't arrive"
+  [ -z "$(find app bin config/php config/mysql ! -perm -044)" ] || fail "the update left files that services can't read"
+  [ "$(web "")" = "main before" ] || fail "the update changed the website"
+  [ "$(sql "SELECT v FROM t")" = 7 ] || fail "the update lost data"
+  has "$(web api/status)" '"mysql":{"ok":true' || fail "the Python API broke in the update"
+done
+[ "$(stat -c %a .env)" = 600 ] || fail "the update made the passwords readable"
+./rhino doctor
+pass "updating keeps everything working, also from the version with the bug"
 printf '\nAll tests passed.\n'
