@@ -144,7 +144,7 @@ PHP comes with apcu, bcmath, calendar, exif, gd, gettext, gmp, igbinary, imagick
 ./rhino update
 ```
 
-If your copy came from a zip file, it can't update itself. Back up, download the new version into a new folder, copy your `.env`, `www`, `sites` and `config` into it, and run `./rhino install` there. Your databases are in Docker, so the new folder picks them up.
+If your copy came from a zip file, it can't update itself. Back up, download the new version into a new folder, copy your `.env`, `www`, `sites` and any `config/apache/sites/site-*.conf` files into it, and run `./rhino install` there. Your databases are in Docker, so the new folder picks them up.
 
 ## Upgrading from version 1
 
