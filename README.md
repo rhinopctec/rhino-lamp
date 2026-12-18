@@ -1,161 +1,150 @@
 # Rhino LAMP
 
-A modern, security-minded LAMP stack for Docker, maintained by **RhinoPCTec**.
-Based on [sprintcube/docker-compose-lamp](https://github.com/sprintcube/docker-compose-lamp), rebuilt for 2026 with current versions, a Python/FastAPI service, and safer defaults for real servers.
+A LAMP stack for Docker, maintained by **RhinoPCTec**: Apache, PHP, MySQL, Redis, PostgreSQL, a Python API and phpMyAdmin, set up with one command.
 
-| Service | Version | Notes |
-|---|---|---|
-| Apache + PHP | **PHP 8.5** on Debian 13 (trixie) | OPcache + JIT, 26 extensions, Composer |
-| MySQL | **8.4 LTS** | Bound to 127.0.0.1, utf8mb4, slow-query log |
-| Redis | **8.10** | Password required, AOF persistence, LRU eviction |
-| PostgreSQL | **18** | Optional (profile `postgres`) |
-| Python | **3.14** + FastAPI 0.168 | Optional (profile `python`), served at `/api/` |
-| phpMyAdmin | 5.2 | Always on, auto-logged in as root, localhost only unless you change `PMA_BIND` |
+Based on [sprintcube/docker-compose-lamp](https://github.com/sprintcube/docker-compose-lamp), rebuilt with current versions and safer defaults.
 
-## Installation
+## Install
 
-New to Docker or Linux? Follow the step-by-step **[install guide](INSTALL.md)** instead. It covers server prep, Docker, the Cloudflare Tunnel, backups and common errors.
-
-```shell
-git clone https://github.com/rhinopctec/rhino-lamp.git
-cd rhino-lamp/
-cp sample.env .env
-// modify .env as needed: at minimum, replace every CHANGE_ME password
-docker compose up -d
-// visit localhost:8081
-```
-
-The first `docker compose up -d` builds the PHP and Python images, which takes 3 to 6 minutes. Later starts take seconds. Run `docker compose ps` and wait until every service shows `(healthy)`. phpMyAdmin has no health check, so it just shows `Up`.
-
-Your LAMP stack is now ready! Open `http://localhost:8081` (or `http://<server-ip>:8081`). From your own network you'll see the status page with versions, extensions and connections. Visitors from the internet only see "Rhino LAMP is running." Replace `www/` with your site.
-
-**Shortcut for passwords:** instead of `cp sample.env .env` and editing by hand, run `sh scripts/init-env.sh`. It creates `.env` with strong random passwords. Save a copy of `.env` in your password manager.
-
-## What changed from sprintcube
-
-| Area | sprintcube | Rhino LAMP |
-|---|---|---|
-| PHP | 5.4 to 8.4, one Dockerfile per version | 8.5 default, any version via `PHP_VERSION` |
-| Extensions | Hand-compiled, pinned PECL versions | [`install-php-extensions`](https://github.com/mlocati/docker-php-extension-installer), always matched to the PHP version |
-| Database | MySQL 8.0 with old native auth forced on | MySQL 8.4 LTS, modern auth (legacy switch documented) |
-| Passwords | `tiger` / `docker` | `CHANGE_ME` placeholders, or random 32-character passwords via `init-env.sh` |
-| Ports | MySQL, Redis, phpMyAdmin open on all interfaces | Databases on 127.0.0.1 only, phpMyAdmin too by default |
-| phpMyAdmin | Always on, auto-logged in as root | Always on, auto-logged in as root, but reachable only from the server itself by default |
-| Xdebug | Always installed | Off; enable with `INSTALL_XDEBUG=true` |
-| PHP config | Development | Production base + tuned overrides, errors logged not displayed |
-| Apache | Defaults | Version hidden, dotfiles and backups blocked, security headers, Cloudflare real IP |
-| Health | None | Healthchecks on every service, startup ordering |
-| Python | None | FastAPI service at `/api/`, current packages, zero known vulnerabilities at release |
-| Backups | None | `scripts/backup.sh` (MySQL, PostgreSQL, www, .env) |
-
-## PHP extensions
-
-Installed: apcu, bcmath, calendar, exif, gd, gettext, gmp, igbinary, imagick, intl, ldap, mysqli, opcache, pcntl, pdo_mysql, pdo_pgsql, pgsql, redis, soap, sockets, uuid, xsl, zip, plus Composer.
-Built into the official image: ctype, curl, dom, fileinfo, mbstring, openssl, pdo_sqlite, sodium, sqlite3, xml and others.
-
-Need another? Add it to the `install-php-extensions` list in `bin/php/Dockerfile` and run `docker compose up -d --build web`. Supported names: [full list](https://github.com/mlocati/docker-php-extension-installer#supported-php-extensions).
-
-## Python packages
-
-`bin/python/requirements.in` lists what you ask for; `requirements.txt` is the fully pinned, tested set (41 packages).
-
-Core: fastapi, uvicorn[standard], sqlalchemy, pydantic, bcrypt, cryptography, httpx, psycopg[binary].
-Added: python-multipart, pydantic-settings, email-validator, pymysql, redis, alembic, pyjwt, jinja2, python-dotenv.
-
-To update later:
+You need Ubuntu 24.04 or Debian 13, root access, and [Docker](https://docs.docker.com/engine/install/) with Compose 2.24 or newer.
 
 ```bash
-pip install uv
-uv pip compile --python-version 3.14 bin/python/requirements.in -o bin/python/requirements.txt --upgrade
-pip install pip-audit && pip-audit -r bin/python/requirements.txt
-docker compose up -d --build app
+git clone https://github.com/rhinopctec/rhino-lamp.git
+cd rhino-lamp
+./rhino install
 ```
 
-The sample app (`app/main.py`) exposes `/api/health` and `/api/status`, which checks MySQL, PostgreSQL and Redis. Interactive docs at `/api/docs` appear when `APP_ENV=development`.
+That creates your settings with random passwords, builds everything, waits until every service is healthy and prints the addresses to open. New to Linux or Docker? Follow the [step-by-step guide](INSTALL.md).
 
-## Optional services
+To choose your own settings, add them to the command. Any name in [sample.env](sample.env) works:
 
-Set `COMPOSE_PROFILES` in `.env` (comma separated), then `docker compose up -d`:
+```bash
+./rhino install HTTP_PORT=8090 MYSQL_PASSWORD=my-password
+```
 
-- `python`: FastAPI app at `/api/`
-- `postgres`: PostgreSQL 18
+## The `rhino` command
 
-## phpMyAdmin
+| Command | What it does |
+|---|---|
+| `./rhino status` | Shows what's running and the addresses to open |
+| `./rhino doctor` | Finds out what's wrong and says how to fix it |
+| `./rhino set NAME=value` | Changes settings, including passwords, and applies them |
+| `./rhino logs web` | Follows a log (`web`, `mysql`, `redis`, `postgres`, `app`, `phpmyadmin`) |
+| `./rhino start`, `stop`, `restart` | What they say |
+| `./rhino backup` | Backs up databases, website and settings now |
+| `./rhino backup-nightly` | Does that every night at 2:15 AM |
+| `./rhino restore FOLDER` | Puts a backup back |
+| `./rhino update` | Backs up, then gets the newest version |
+| `./rhino wipe` | Deletes all databases and starts over (asks first) |
 
-phpMyAdmin is always on at `http://127.0.0.1:8801` on the server and signs in as the MySQL root user automatically. From your PC, open an SSH tunnel with `ssh -L 8801:127.0.0.1:8801 root@<server>`, then go to `http://localhost:8801`.
+## What you get
 
-To open it from any PC on your network without a tunnel, set `PMA_BIND=0.0.0.0` in `.env`, run `docker compose up -d`, then go to `http://<server-ip>:8801`. Only do this on a network where you trust every device, and never on an internet-facing server. Ports opened by Docker bypass `ufw`, so don't rely on it to block this one.
+| Service | Version | Port on the server | Who can connect |
+|---|---|---|---|
+| Website (Apache + PHP) | PHP 8.5 | 8081 | Your network |
+| HTTPS | | 4443 | Your network, once you add a certificate |
+| phpMyAdmin | 5.2 | 8801 | This server only (`PMA_BIND`) |
+| MySQL | 8.4 LTS | 3601 | This server only |
+| PostgreSQL (optional) | 18 | 5431 | This server only |
+| Redis | 8.10 | 6371 | This server only |
+| Python API (optional) | 3.14 + FastAPI | | Through the website, at `/api/` |
 
-> **There is no login page.** Anyone who can reach phpMyAdmin, including other containers in this stack, has full control of every MySQL database. Never forward its port on your router or publish it through a Cloudflare Tunnel or proxy. To turn it off, run `docker compose stop phpmyadmin`; the next `docker compose up -d` starts it again. To require a login, remove `PMA_USER` and `PMA_PASSWORD` from `docker-compose.yml`.
->
-> **phpMyAdmin 5.2.3 has unpatched CVEs** (CVE-2026-119427 SQL injection in Designer, CVE-2026-119561 WebAuthn 2FA bypass), another reason to keep it off the internet.
+**Where things live**
 
-## Connecting from code
+| What | Where |
+|---|---|
+| Your website | `www/` in this folder. Git ignores it, so updates never touch it |
+| Databases | Docker volumes, outside this folder |
+| Backups | `/var/backups/rhino-lamp/<name>/` (`BACKUP_DIR`) |
+| Settings and passwords | `.env` in this folder. Keep a copy in your password manager |
 
-Inside the stack, use the service names as hostnames:
+## Connecting from your code
+
+Inside the stack, use the service names and the standard ports, not the ports above:
 
 | From | MySQL | PostgreSQL | Redis |
 |---|---|---|---|
 | PHP | `mysql:3306` | `postgres:5432` | `redis:6379` + password |
-| Python | `MYSQL_URL` env | `POSTGRES_URL` env | `REDIS_URL` env |
-| Host machine | `127.0.0.1:3601` | `127.0.0.1:5431` | `127.0.0.1:6371` |
+| Python | `MYSQL_URL` | `POSTGRES_URL` | `REDIS_URL` |
 
-Credentials are passed to PHP as environment variables (`getenv('MYSQL_PASSWORD')`), so nothing sensitive needs to live in `www/`.
+PHP gets the logins as environment variables: `getenv('MYSQL_DATABASE')`, `getenv('MYSQL_USER')`, `getenv('MYSQL_PASSWORD')`, and the same with `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`. Nothing secret needs to be in `www/`.
 
-## Migrating an existing sprintcube site
+## phpMyAdmin
 
-1. Dump the old database: `docker compose exec database mysqldump -uroot -p --all-databases --single-transaction > old.sql`
-2. Copy your site into `www/` and `old.sql` into `config/initdb/mysql/`.
-3. Start Rhino LAMP with an empty `data/` folder. The dump imports automatically on first start.
-4. If the old app can't log in with an "authentication plugin" error, uncomment `mysql_native_password = ON` in `config/mysql/rhino.cnf` and restart MySQL.
-5. If the site hardcodes `database` as the MySQL host, change it to `mysql` (or read `getenv('MYSQL_HOST')`).
+> **phpMyAdmin signs in as root with no password.** Anyone who can open it controls every MySQL database, and so does a hacked website in this stack. Never forward its port on your router or publish it through a tunnel. phpMyAdmin 5.2.3 also has unpatched CVEs (CVE-2026-119427, CVE-2026-119561).
 
-## HTTPS
-
-- **Cloudflare Tunnel (recommended):** run `cloudflared` on the server and point a public hostname at `http://127.0.0.1:8081`. Set `HTTP_BIND=127.0.0.1` so the site is only reachable through the tunnel. Real visitor IPs are logged automatically.
-  - If `cloudflared` runs on a different machine, add that machine's IP to `TRUSTED_PROXIES` in `.env` (space separated), then `docker compose up -d web`.
-  - Only Cloudflare's edge and `TRUSTED_PROXIES` may set the visitor IP. Anyone else's `CF-Connecting-IP` header is ignored, so visitors can't fake an IP or a private address to see the status page.
-- **Cloudflare proxy (orange cloud, no tunnel):** works as is. Cloudflare's IP ranges are in `bin/php/apache/cloudflare-ips.txt`; refresh them from [cloudflare.com/ips](https://www.cloudflare.com/ips/) now and then and rebuild with `docker compose up -d --build web`.
-- **Certificates on the server:** put `cert.pem` and `cert-key.pem` in `config/ssl/` and uncomment the `*:443` block in `config/apache/sites/000-default.conf`. The site then answers at `https://<server-ip>:4443`.
-
-## Backups
+By default only the server itself can open it. From your PC, use an SSH tunnel and then go to `http://localhost:8801`:
 
 ```bash
-sh scripts/backup.sh            # writes backups/<timestamp>/, keeps 14 days
-crontab -e                     # nightly at 2:15 AM:
-15 2 * * * sh /root/docker/rhino-lamp/scripts/backup.sh >> /var/log/rhino-lamp-backup.log 2>&1
+ssh -L 8801:127.0.0.1:8801 root@SERVER-IP
 ```
 
-Each backup includes a copy of `.env`, so store the `backups/` folder securely (for example in your Veeam job).
+On a network where you trust every device, you can open it without a tunnel. `ufw` does not block ports opened by Docker, so don't rely on it here:
 
-## Common commands
+```bash
+./rhino set PMA_BIND=0.0.0.0
+```
 
-| Task | Command |
+To ask for a login instead, delete the `PMA_USER` and `PMA_PASSWORD` lines in `docker-compose.yml` and run `./rhino restart`.
+
+## Putting it on the internet
+
+- **Cloudflare Tunnel (recommended):** run `./rhino set HTTP_BIND=127.0.0.1`, run `cloudflared` on the server, and point your hostname at `http://127.0.0.1:8081`. If `cloudflared` runs on another machine, add its IP to `TRUSTED_PROXIES` too.
+- **Your own certificate:** put `cert.pem` and `cert-key.pem` in `config/ssl/`, uncomment the `*:443` block in `config/apache/sites/000-default.conf`, then run `./rhino restart`.
+
+Use strong passwords first. Only Cloudflare and `TRUSTED_PROXIES` can report a visitor's real IP, so visitors can't fake one. Cloudflare's ranges are in `bin/php/apache/cloudflare-ips.txt`.
+
+## Customizing
+
+| To change | Edit | Then run |
+|---|---|---|
+| PHP limits | `config/php/php.ini` | `./rhino restart` |
+| MySQL tuning | `config/mysql/rhino.cnf` | `./rhino restart` |
+| Extra sites | Add a `.conf` file in `config/apache/sites/` | `./rhino restart` |
+| PHP extensions | The list in `bin/php/Dockerfile` ([names](https://github.com/mlocati/docker-php-extension-installer#supported-php-extensions)) | `./rhino install` |
+| Python packages | `bin/python/requirements.in`, then regenerate `requirements.txt` with `uv pip compile --python-version 3.14 bin/python/requirements.in -o bin/python/requirements.txt` | `./rhino install` |
+| Python app | `app/` | `./rhino restart` |
+
+PHP comes with apcu, bcmath, calendar, exif, gd, gettext, gmp, igbinary, imagick, intl, ldap, mysqli, opcache, pcntl, pdo_mysql, pdo_pgsql, pgsql, redis, soap, sockets, uuid, xsl, zip and Composer.
+
+## Updating
+
+```bash
+./rhino update
+```
+
+If your copy came from a zip file, it can't update itself. Back up, download the new version into a new folder, copy your `.env` and `www` into it, and run `./rhino install` there. Your databases are in Docker, so the new folder picks them up.
+
+## Upgrading from version 1
+
+Version 1 kept its databases in a `data` folder and had no `rhino` command. **Don't delete its folder while it's running.** In the old folder:
+
+```bash
+docker compose exec -T mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction --databases "$MYSQL_DATABASE"' > /root/old-mysql.sql
+docker compose exec -T postgres sh -c 'exec pg_dump --no-owner -U "$POSTGRES_USER" "$POSTGRES_DB"' > /root/old-postgres.sql
+ls -lh /root/old-*.sql
+docker compose down
+```
+
+Check that both files are bigger than 0 before the last command. Then rename the old folder, install the new version, and copy your site from the old `www` into the new one. Before `./rhino install`, put the dumps in `config/initdb/mysql/` and `config/initdb/postgres/`, and they load by themselves.
+
+Moving from sprintcube works the same way. Its PHP code probably uses `database` as the MySQL host: change that to `mysql`.
+
+## Lessons learned
+
+Version 1 broke on a real server. Each failure is now designed out, and [tests/smoke.sh](tests/smoke.sh) replays them in a real install.
+
+| What went wrong | What's different now |
 |---|---|
-| Status | `docker compose ps` |
-| Logs | `docker compose logs -f web` (or mysql, app, redis) |
-| Restart after config change | `docker compose restart web` |
-| Rebuild after Dockerfile change | `docker compose up -d --build` |
-| PHP shell / Composer | `docker compose exec web bash` |
-| MySQL console | `docker compose exec mysql mysql -uroot -p` |
-| Update base images | `docker compose pull && docker compose up -d --build` |
-| Stop (keep data) | `docker compose down` |
-
-## Layout
-
-```
-bin/php/            PHP 8.5 + Apache image (extensions, hardening)
-bin/python/         Python 3.14 image and pinned requirements
-app/                FastAPI application (mounted read-only)
-www/                Website document root
-config/apache/      Virtual hosts (proxy /api/ to the Python app)
-config/php/         php.ini overrides
-config/mysql/       MySQL tuning
-config/initdb/      SQL run on first database start
-config/ssl/         Certificates (not committed)
-scripts/            init-env.sh, backup.sh
-data/  logs/  backups/   Runtime data (not committed)
-```
+| Deleting the project folder deleted the databases, and the backups with them | Databases are in Docker volumes and backups in `/var/backups` |
+| The folder was replaced while running, and the website became "403 Forbidden" | A missing folder is an error instead of a silent empty site, and `./rhino doctor` spots a replaced one |
+| A password with a `$` in it was silently cut short | `rhino` refuses characters that Docker would change |
+| Changing a password in `.env` locked you out of the database | `./rhino set` changes it in both places |
+| A re-created `.env` no longer matched the existing databases | `./rhino install` notices and stops before changing anything |
+| The backup reported success even when the database dump had failed | Every dump is checked, and a failed backup leaves nothing behind |
+| A setting was changed but never took effect | `./rhino set` applies it, and `./rhino doctor` compares the two |
+| Setup took a dozen pasted commands that depended on the right folder and container names | One command, which works from any folder |
+| Changes were published without being tested | Every push is installed and tested on GitHub |
 
 ## License
 

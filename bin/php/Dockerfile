@@ -50,11 +50,11 @@ RUN apt-get update \
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
 # Apache modules and hardening
-COPY apache/security.conf /etc/apache2/conf-available/rhino-security.conf
-COPY apache/remoteip.conf /etc/apache2/conf-available/rhino-remoteip.conf
+COPY apache/security.conf /etc/apache2/conf-available/zz-rhino-security.conf
+COPY apache/remoteip.conf /etc/apache2/conf-available/zz-rhino-remoteip.conf
 COPY apache/cloudflare-ips.txt /etc/apache2/cloudflare-ips.txt
 RUN a2enmod rewrite headers ssl proxy proxy_http remoteip expires deflate \
- && a2enconf rhino-security rhino-remoteip \
+ && a2enconf zz-rhino-security zz-rhino-remoteip \
  && mkdir -p /etc/apache2/ssl
 
 COPY --chmod=0755 healthz.php /opt/rhino/healthz.php

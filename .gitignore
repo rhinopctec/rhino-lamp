@@ -1,14 +1,20 @@
-# Secrets
+# Your settings and passwords
 .env
-config/ssl/*.pem
-config/ssl/*.key
-# Runtime data
-data/*
-!data/.gitkeep
-logs/*/*
-!logs/*/.gitkeep
-backups/*
-!backups/.gitkeep
+.env.*
+docker-compose.override.yml
+# Your website (created by ./rhino install, never touched by updates)
+/www/
+/www.before-restore-*/
+# Certificates and database dumps
+config/ssl/*
+!config/ssl/.gitkeep
+config/initdb/**/*.sql
+config/initdb/**/*.sql.gz
+config/initdb/**/*.sh
+# Leftovers from version 1
+/data/
+/logs/
+/backups/
 # Python
 __pycache__/
 *.pyc

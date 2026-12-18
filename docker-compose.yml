@@ -1,5 +1,12 @@
-# Rhino LAMP - Apache + PHP 8.5, MySQL 8.4 LTS, Redis 8, PostgreSQL 18, Python 3.14 (FastAPI), phpMyAdmin
-# Optional services are switched on with COMPOSE_PROFILES in .env (python, postgres).
+# Rhino LAMP - Apache + PHP, MySQL, Redis, PostgreSQL, Python (FastAPI), phpMyAdmin
+#
+# Use ./rhino instead of editing this file. Settings live in .env.
+#
+# Two rules this file follows on purpose:
+#   1. Databases live in Docker volumes, not in this folder, so deleting or
+#      re-cloning the folder cannot destroy them.
+#   2. create_host_path: false makes a missing folder an error. Otherwise Docker
+#      silently creates an empty one and the website turns into "403 Forbidden".
 
 name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}
 
@@ -24,11 +31,25 @@ services:
       - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-8081}:80"
       - "${HTTP_BIND:-0.0.0.0}:${HTTPS_PORT:-4443}:443"
     volumes:
-      - ${DOCUMENT_ROOT:-./www}:/var/www/html
-      - ./config/php/php.ini:/usr/local/etc/php/conf.d/zz-rhino.ini:ro
-      - ./config/apache/sites:/etc/apache2/sites-enabled:ro
-      - ./config/ssl:/etc/apache2/ssl:ro
-      - ./logs/apache2:/var/log/apache2
+      - type: bind
+        source: ${DOCUMENT_ROOT:-./www}
+        target: /var/www/html
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./config/php/php.ini
+        target: /usr/local/etc/php/conf.d/zz-rhino.ini
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./config/apache/sites
+        target: /etc/apache2/sites-enabled
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./config/ssl
+        target: /etc/apache2/ssl
+        read_only: true
+        bind: { create_host_path: false }
     environment:
       TZ: ${TZ:-America/Chicago}
       APP_ENV: ${APP_ENV:-production}
@@ -36,15 +57,17 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
       XDEBUG_MODE: ${XDEBUG_MODE:-off}
       MYSQL_HOST: mysql
-      MYSQL_DATABASE: ${MYSQL_DATABASE}
-      MYSQL_USER: ${MYSQL_USER}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-app}
+      MYSQL_USER: ${MYSQL_USER:-app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?is missing. Run ./rhino install}
       POSTGRES_HOST: postgres
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?is missing. Run ./rhino install}
       REDIS_HOST: redis
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?is missing. Run ./rhino install}
+      PMA_BIND: ${PMA_BIND:-127.0.0.1}
+      PMA_PORT: ${PMA_PORT:-8801}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -54,13 +77,13 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1/healthz.php"]
-      interval: 30s
+      interval: 15s
       timeout: 5s
-      retries: 3
+      retries: 4
       start_period: 20s
     logging: *logging
 
-  # ---------------------------------------------------------------- MySQL 8.4 LTS
+  # ---------------------------------------------------------------- MySQL
   mysql:
     image: mysql:${MYSQL_VERSION:-8.4}
     container_name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}-mysql
@@ -68,43 +91,52 @@ services:
     ports:
       - "127.0.0.1:${MYSQL_PORT:-3601}:3306"
     volumes:
-      - ./data/mysql:/var/lib/mysql
-      - ./config/mysql/rhino.cnf:/etc/mysql/conf.d/rhino.cnf:ro
-      - ./config/initdb/mysql:/docker-entrypoint-initdb.d:ro
+      - mysql-data:/var/lib/mysql
+      - type: bind
+        source: ./config/mysql/rhino.cnf
+        target: /etc/mysql/conf.d/rhino.cnf
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./config/initdb/mysql
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+        bind: { create_host_path: false }
     environment:
       TZ: ${TZ:-America/Chicago}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_DATABASE: ${MYSQL_DATABASE}
-      MYSQL_USER: ${MYSQL_USER}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?is missing. Run ./rhino install}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-app}
+      MYSQL_USER: ${MYSQL_USER:-app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?is missing. Run ./rhino install}
+    # Logs in for real, so a password that doesn't match the data shows as unhealthy.
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql -h 127.0.0.1 -uroot -e 'SELECT 1' >/dev/null"]
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 40s
+      start_period: 90s
     logging: *logging
 
-  # ---------------------------------------------------------------- Redis 8
+  # ---------------------------------------------------------------- Redis
   redis:
     image: redis:${REDIS_VERSION:-8.10}-alpine
     container_name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}-redis
     restart: unless-stopped
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?is missing. Run ./rhino install}", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "allkeys-lru"]
     ports:
       - "127.0.0.1:${REDIS_PORT:-6371}:6379"
     volumes:
-      - ./data/redis:/data
+      - redis-data:/data
     environment:
-      REDISCLI_AUTH: ${REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?is missing. Run ./rhino install}
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 3s
       retries: 5
     logging: *logging
 
-  # ---------------------------------------------------------------- PostgreSQL 18 (profile: postgres)
+  # ---------------------------------------------------------------- PostgreSQL (profile: postgres)
   postgres:
     image: postgres:${POSTGRES_VERSION:-18}-alpine
     container_name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}-postgres
@@ -113,22 +145,26 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5431}:5432"
     volumes:
-      - ./data/postgres:/var/lib/postgresql
-      - ./config/initdb/postgres:/docker-entrypoint-initdb.d:ro
+      - postgres-data:/var/lib/postgresql
+      - type: bind
+        source: ./config/initdb/postgres
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+        bind: { create_host_path: false }
     environment:
       TZ: ${TZ:-America/Chicago}
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?is missing. Run ./rhino install}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 20s
+      start_period: 30s
     logging: *logging
 
-  # ---------------------------------------------------------------- Python 3.14 + FastAPI (profile: python)
+  # ---------------------------------------------------------------- Python + FastAPI (profile: python)
   app:
     build:
       context: .
@@ -138,15 +174,19 @@ services:
     profiles: ["python"]
     restart: unless-stopped
     volumes:
-      - ./app:/srv/app:ro
+      - type: bind
+        source: ./app
+        target: /srv/app
+        read_only: true
+        bind: { create_host_path: false }
     environment:
       TZ: ${TZ:-America/Chicago}
       APP_ENV: ${APP_ENV:-production}
       APP_ROOT_PATH: /api
       APP_WORKERS: ${APP_WORKERS:-2}
       APP_RELOAD: ${APP_RELOAD:-}
-      MYSQL_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}?charset=utf8mb4
-      POSTGRES_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      MYSQL_URL: mysql+pymysql://${MYSQL_USER:-app}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-app}?charset=utf8mb4
+      POSTGRES_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-app}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
     expose:
       - "8000"
@@ -160,10 +200,10 @@ services:
         required: false
     logging: *logging
 
-  # ---------------------------------------------------------------- phpMyAdmin (always on, auto-login as root)
-  # No login page: anyone who can reach this port controls every database.
-  # PMA_BIND in .env sets who can reach it: 127.0.0.1 (default) = this server or an SSH
-  # tunnel, 0.0.0.0 = the whole network. Never expose it to the internet.
+  # ---------------------------------------------------------------- phpMyAdmin
+  # Signs in as MySQL root by itself: whoever can open it controls every database.
+  # PMA_BIND decides who that is. 127.0.0.1 (default) = this server or an SSH
+  # tunnel, 0.0.0.0 = your whole network. Never expose it to the internet.
   phpmyadmin:
     image: phpmyadmin:${PMA_VERSION:-5.2}
     container_name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}-phpmyadmin
@@ -174,10 +214,21 @@ services:
       PMA_HOST: mysql
       PMA_PORT: 3306
       PMA_USER: root
-      PMA_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      PMA_PASSWORD: ${MYSQL_ROOT_PASSWORD:?is missing. Run ./rhino install}
       UPLOAD_LIMIT: ${PMA_UPLOAD_LIMIT:-256M}
       HIDE_PHP_VERSION: "true"
     depends_on:
       mysql:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
     logging: *logging
+
+volumes:
+  mysql-data:
+  redis-data:
+  postgres-data:

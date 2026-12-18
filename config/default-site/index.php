@@ -1,6 +1,6 @@
 <?php
 /**
- * Rhino LAMP status page. Replace www/ with your own site.
+ * Rhino LAMP status page. ./rhino install copies it to www/. Replace it there with your own site.
  * Shows versions, extensions and connectivity to each service.
  */
 declare(strict_types=1);
@@ -97,7 +97,7 @@ td:first-child{color:var(--muted);width:42%}.mono{font-family:ui-monospace,Conso
 </div></section>
 <section class="wide"><h2>Links</h2><table>
 <tr><td>Python API</td><td><a href="/api/status">/api/status</a> &middot; <a href="/api/docs">/api/docs</a> (docs shown when APP_ENV is not production)</td></tr>
-<tr><td>phpMyAdmin</td><td>http://127.0.0.1:<?= htmlspecialchars(getenv('PMA_PORT') ?: '8801') ?> on the server only</td></tr>
+<tr><td>phpMyAdmin</td><td>Port <?= htmlspecialchars($env('PMA_PORT')) ?>, <?= $env('PMA_BIND') === '127.0.0.1' ? 'on the server only' : 'open to your network' ?></td></tr>
 </table></section>
 </main>
 </body>

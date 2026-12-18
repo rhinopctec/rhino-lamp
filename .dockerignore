@@ -1,8 +1,5 @@
-.git
-.env
-data
-logs
-backups
-www
-config/ssl
+# Only the Python image builds from this folder. Send it nothing else.
+*
+!app
+!bin/python
 **/__pycache__

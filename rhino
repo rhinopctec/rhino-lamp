@@ -1,0 +1,480 @@
+#!/usr/bin/env bash
+# Rhino LAMP helper. Run ./rhino help for the list of commands.
+# It always works on the folder it lives in, whatever folder you run it from.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+
+ok()   { printf '  ok    %s\n' "$*"; }
+bad()  { printf '  FAIL  %s\n' "$*"; PROBLEMS=$((PROBLEMS + 1)); }
+step() { printf '\n== %s\n' "$*"; }
+die()  { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
+PROBLEMS=0
+
+# ------------------------------------------------------------------ settings
+
+setting_names() { awk -F= '/^[A-Z_]+=/{print $1}' sample.env; }
+
+get() { # get KEY: value from .env, or from sample.env if .env doesn't have it
+  local f
+  for f in .env sample.env; do
+    if [ -f "$f" ] && grep -q "^$1=" "$f"; then
+      awk -v k="$1" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { sub(/\r$/, "", v); print v }' "$f"
+      return
+    fi
+  done
+}
+
+put() ( # put KEY VALUE: write one setting to .env (a subshell, for the umask)
+  umask 077
+  K="$1" V="$2" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+    index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+    { print } END { if (!done) print k "=" v }' .env > .env.tmp
+  mv .env.tmp .env
+)
+
+has_profile() { case ",$(get COMPOSE_PROFILES)," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+
+validate() { # validate KEY VALUE
+  local k="$1" v="$2"
+  setting_names | grep -x -- "$k" >/dev/null || die "Unknown setting '$k'. The full list is in sample.env."
+  case "$k" in
+    *_PASSWORD)
+      [[ "$v" =~ ^[A-Za-z0-9._-]+$ ]] || die "$k may only contain letters, numbers, dot, dash and underscore.
+Docker reads a \$ as a variable and would silently cut the password short." ;;
+    *_PORT)
+      [[ "$v" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$v" -le 65535 ] || die "$k must be a number from 1 to 65535." ;;
+    *_BIND)
+      [[ "$v" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "$k must be an IP address such as 127.0.0.1 or 0.0.0.0." ;;
+    COMPOSE_PROJECT_NAME)
+      [[ "$v" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "$k may only contain lowercase letters, numbers, dash and underscore." ;;
+    COMPOSE_PROFILES)
+      [[ "$v" =~ ^((python|postgres)(,(python|postgres))?)?$ ]] || die "$k can be python, postgres, python,postgres or empty." ;;
+    MYSQL_USER | MYSQL_DATABASE | POSTGRES_USER | POSTGRES_DB)
+      [[ "$v" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "$k may only contain letters, numbers and underscore." ;;
+    BACKUP_KEEP_DAYS)
+      [[ "$v" =~ ^[0-9]+$ ]] || die "$k must be a number of days." ;;
+    BACKUP_DIR)
+      [[ "$v" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$k must be a full path such as /var/backups/rhino-lamp." ;;
+    *)
+      case "$v" in *[\$\"\'\`\\\#]*) die "$k can't contain quotes, backslashes, # or \$." ;; esac ;;
+  esac
+}
+
+check_args() { # every argument must be a valid KEY=VALUE
+  local a
+  for a in "$@"; do
+    [[ "$a" =~ ^[A-Z_]+= ]] || die "'$a' isn't a setting. Write settings as NAME=value, for example HTTP_PORT=8082."
+    validate "${a%%=*}" "${a#*=}"
+  done
+}
+
+check_env() { # everything in .env must be usable before Docker sees it
+  local k v
+  for k in $(setting_names); do
+    v="$(get "$k")"
+    case "$k" in
+      *_PASSWORD) [ -n "$v" ] && [ "$v" != CHANGE_ME ] || die "$k is empty in .env. Set it with: ./rhino set $k=your-password" ;;
+    esac
+    validate "$k" "$v"
+  done
+}
+
+# -------------------------------------------------------------------- docker
+
+dc() { docker compose "$@"; }
+project() { get COMPOSE_PROJECT_NAME; }
+volume_exists() { docker volume inspect "$(project)_$1" >/dev/null 2>&1; }
+running() { [ -n "$(dc ps -q --status running "$1" 2>/dev/null)" ]; }
+
+need_docker() {
+  command -v docker >/dev/null || die "Docker isn't installed. Install it with: curl -fsSL https://get.docker.com | sh"
+  docker info >/dev/null 2>&1 || die "Can't talk to Docker. Run this as root (sudo -i), and check it's running: systemctl status docker"
+  local v
+  v="$(docker compose version --short 2>/dev/null || true)"; v="${v#v}"
+  [ -n "$v" ] || die "Docker Compose is missing. Install it with: apt install docker-compose-plugin"
+  [ "$(printf '2.24.0\n%s\n' "$v" | sort -V | head -n1)" = 2.24.0 ] || die "Docker Compose $v is too old. Version 2.24 or newer is needed."
+}
+
+need_files() {
+  local f
+  for f in docker-compose.yml sample.env bin/php/Dockerfile bin/python/Dockerfile app/main.py config/php/php.ini \
+    config/mysql/rhino.cnf config/apache/sites/000-default.conf config/default-site/index.php; do
+    [ -s "$f" ] || die "$PWD/$f is missing, so this folder isn't a complete copy of Rhino LAMP.
+Your databases are not in this folder. To repair it, keep your .env and www folder and get the rest again with: git checkout -- ."
+  done
+}
+
+need_env() { [ -f .env ] || die "Rhino LAMP isn't installed in $PWD yet. Run: ./rhino install"; }
+
+check_ports() {
+  local k p seen=" " ours
+  ours="$(docker ps --filter "label=com.docker.compose.project=$(project)" --format '{{.Ports}}')"
+  for k in HTTP_PORT HTTPS_PORT MYSQL_PORT REDIS_PORT POSTGRES_PORT PMA_PORT; do
+    if [ "$k" = POSTGRES_PORT ] && ! has_profile postgres; then continue; fi
+    p="$(get "$k")"
+    case "$seen" in *" $p "*) die "Two settings use port $p. Every port in .env must be different." ;; esac
+    seen="$seen$p "
+    case "$ours" in *":$p->"*) continue ;; esac
+    if command -v ss >/dev/null && [ -n "$(ss -ltnH "sport = :$p")" ]; then
+      die "Port $p ($k) is already used by another program. Pick a free one, for example: ./rhino $1 $k=$((p + 1))"
+    fi
+  done
+}
+
+start_all() {
+  if ! dc up -d --wait --wait-timeout 300 --remove-orphans "$@"; then
+    doctor || true
+    die "Not everything started. The FAIL lines above say what to fix."
+  fi
+}
+
+show_addresses() {
+  local ip
+  ip="$(hostname -I 2>/dev/null | awk '{print $1}')" || true
+  ip="${ip:-SERVER-IP}"
+  [ "$(get HTTP_BIND)" = 127.0.0.1 ] && echo "Website:    http://127.0.0.1:$(get HTTP_PORT)  (this server or a tunnel only)" ||
+    echo "Website:    http://$ip:$(get HTTP_PORT)"
+  if [ "$(get PMA_BIND)" = 127.0.0.1 ]; then
+    echo "phpMyAdmin: on this server only. From your PC, run"
+    echo "              ssh -L $(get PMA_PORT):127.0.0.1:$(get PMA_PORT) root@$ip"
+    echo "            then open http://localhost:$(get PMA_PORT)"
+  else
+    echo "phpMyAdmin: http://$ip:$(get PMA_PORT)  (signs in as root: anyone on your network can use it)"
+  fi
+  echo "Your site:  $PWD/www"
+}
+
+# ----------------------------------------------------------------- databases
+
+mysql_root() { dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$@"' sh "$@"; }
+postgres_admin() { dc exec -T postgres sh -c 'exec psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'; }
+
+db_password() { # db_password KEY NEW: change a password inside the database itself
+  local u
+  case "$1" in
+    MYSQL_ROOT_PASSWORD | MYSQL_PASSWORD)
+      u=root; [ "$1" = MYSQL_PASSWORD ] && u="$(get MYSQL_USER)"
+      mysql_root <<< "ALTER USER IF EXISTS '$u'@'%' IDENTIFIED BY '$2'; ALTER USER IF EXISTS '$u'@'localhost' IDENTIFIED BY '$2'; FLUSH PRIVILEGES;" ;;
+    POSTGRES_PASSWORD)
+      postgres_admin <<< "ALTER USER \"$(get POSTGRES_USER)\" PASSWORD '$2';" >/dev/null ;;
+  esac
+}
+
+# ------------------------------------------------------------------ commands
+
+install() {
+  local a k created=0
+  check_args "$@"
+  need_docker
+  need_files
+  if [ -n "$(ls -A data/mysql data/postgres 2>/dev/null)" ]; then
+    die "The data folder holds databases from Rhino LAMP version 1, which this version doesn't use.
+See 'Upgrading from version 1' in README.md to move them, or to start fresh: mv data data-old"
+  fi
+
+  if [ -f .env ]; then
+    step "Keeping your existing settings in .env"
+    if [ $# -gt 0 ]; then die "Rhino LAMP is already set up here. To change settings, run: ./rhino set $*"; fi
+  else
+    step "Creating your settings"
+    (umask 077; cp sample.env .env)
+    created=1
+    for a in "$@"; do put "${a%%=*}" "${a#*=}"; done
+    for k in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD POSTGRES_PASSWORD REDIS_PASSWORD; do
+      [ -n "$(get "$k")" ] || put "$k" "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    done
+    if volume_exists mysql-data || volume_exists postgres-data; then
+      a="$(project)"; rm -f .env
+      die "Databases from an earlier install named '$a' still exist, and they still use their old passwords.
+ - To keep them, put your old .env back in $PWD and run ./rhino install again.
+   Every backup has a copy: $(get BACKUP_DIR)/$a/<date>/env.backup
+ - For a separate new install, add another name: ./rhino install COMPOSE_PROJECT_NAME=my-site
+ - To delete them for good: ./rhino wipe COMPOSE_PROJECT_NAME=$a"
+    fi
+    ok "wrote $PWD/.env"
+  fi
+  # shellcheck disable=SC2015 # rm must run only when the check fails
+  (check_env && check_ports install) || { [ "$created" = 0 ] || rm -f .env; exit 1; }
+
+  if [ "$(get DOCUMENT_ROOT)" = ./www ] && [ -z "$(ls -A www 2>/dev/null)" ]; then
+    mkdir -p www
+    cp config/default-site/index.php www/index.php
+    ok "put the sample page in $PWD/www"
+  fi
+
+  step "Building and starting (3 to 6 minutes the first time)"
+  dc build
+  # Recreate, so containers left from a deleted or re-cloned folder connect to this one.
+  start_all --force-recreate
+  step "Rhino LAMP is running"
+  show_addresses
+  echo "Passwords:  in $PWD/.env. Save a copy in your password manager."
+}
+
+set_settings() {
+  local a k v
+  [ $# -gt 0 ] || die "Say what to change, for example: ./rhino set HTTP_PORT=8082"
+  check_args "$@"
+  need_docker; need_files; need_env
+  for a in "$@"; do # refuse before changing anything
+    k="${a%%=*}"; v="${a#*=}"
+    [ "$v" != "$(get "$k")" ] || continue
+    case "$k" in
+      COMPOSE_PROJECT_NAME | MYSQL_USER | MYSQL_DATABASE | POSTGRES_USER | POSTGRES_DB)
+        if volume_exists mysql-data; then die "$k can't change after installing, because your databases were created with it."; fi ;;
+      MYSQL_ROOT_PASSWORD | MYSQL_PASSWORD)
+        if volume_exists mysql-data && ! running mysql; then die "Run ./rhino start first. The password has to change inside MySQL too."; fi ;;
+      POSTGRES_PASSWORD)
+        if volume_exists postgres-data && ! running postgres; then die "Run ./rhino start first, with postgres in COMPOSE_PROFILES. The password has to change inside PostgreSQL too."; fi ;;
+    esac
+  done
+  # Ordinary settings first, checked and undone if they can't work. Passwords only
+  # after that, because those also change inside the databases. MySQL's root password
+  # goes last: the other changes still sign in with the old one.
+  cp -p .env .env.before-set
+  for a in "$@"; do
+    case "$a" in MYSQL_ROOT_PASSWORD=* | MYSQL_PASSWORD=* | POSTGRES_PASSWORD=*) ;; *) put "${a%%=*}" "${a#*=}" ;; esac
+  done
+  (check_env && check_ports set) || { mv .env.before-set .env; die "Nothing was changed."; }
+  rm -f .env.before-set
+  for k in POSTGRES_PASSWORD MYSQL_PASSWORD MYSQL_ROOT_PASSWORD; do
+    for a in "$@"; do
+      v="${a#*=}"
+      [ "${a%%=*}" = "$k" ] && [ "$v" != "$(get "$k")" ] || continue
+      case "$k" in POSTGRES_*) a=postgres ;; *) a=mysql ;; esac
+      if running "$a"; then db_password "$k" "$v" || die "$a refused the new password, so $k is unchanged."; fi
+      put "$k" "$v"
+    done
+  done
+  step "Applying the change"
+  dc build -q
+  start_all
+  show_addresses
+}
+
+start() {
+  need_docker; need_files; need_env; check_env; check_ports set
+  start_all
+  show_addresses
+}
+
+restart() {
+  need_docker; need_files; need_env; check_env; check_ports set
+  # Recreate rather than restart: containers then pick up replaced files and folders.
+  start_all --force-recreate
+  show_addresses
+}
+
+status() { need_docker; need_env; dc ps -a --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'; echo; show_addresses; }
+
+backup() {
+  need_docker; need_env
+  local root stamp dest tmp
+  root="$(get BACKUP_DIR)/$(project)"
+  stamp="$(date +%Y%m%d-%H%M%S)"; dest="$root/$stamp"; tmp="$root/.partial-$stamp"
+  umask 077
+  mkdir -p "$tmp" || die "Can't write to $root."
+  # shellcheck disable=SC2064 # expand now, $tmp is local
+  trap "rm -rf '$tmp'" EXIT
+  step "Backing up to $dest"
+
+  running mysql || die "MySQL isn't running, so there is nothing to back up from. Run: ./rhino doctor"
+  dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --all-databases --single-transaction --routines --events --triggers' |
+    gzip > "$tmp/mysql.sql.gz" || die "The MySQL backup failed. No backup was saved."
+  gzip -dc "$tmp/mysql.sql.gz" | tail -n 1 | grep 'Dump completed' >/dev/null || die "The MySQL backup is incomplete. No backup was saved."
+  ok "MySQL"
+
+  if has_profile postgres; then
+    running postgres || die "PostgreSQL isn't running. No backup was saved. Run: ./rhino doctor"
+    dc exec -T postgres sh -c 'exec pg_dumpall --clean --if-exists -U "$POSTGRES_USER"' |
+      gzip > "$tmp/postgres.sql.gz" || die "The PostgreSQL backup failed. No backup was saved."
+    gzip -dc "$tmp/postgres.sql.gz" | grep 'cluster dump complete' >/dev/null || die "The PostgreSQL backup is incomplete. No backup was saved."
+    ok "PostgreSQL"
+  fi
+
+  tar -czf "$tmp/www.tar.gz" -C "$(get DOCUMENT_ROOT)" . || [ $? = 1 ] || die "Backing up the website failed. No backup was saved."
+  tar -czf "$tmp/config.tar.gz" config app || die "Backing up the config failed. No backup was saved."
+  cp .env "$tmp/env.backup"
+  ok "website, config and settings"
+
+  mv "$tmp" "$dest"
+  trap - EXIT
+  find "$root" -mindepth 1 -maxdepth 1 -type d -name '20[0-9][0-9][0-9][0-9][0-9][0-9]-*' -mtime "+$(get BACKUP_KEEP_DAYS)" -exec rm -rf {} +
+  echo "Finished: $dest (keeping $(get BACKUP_KEEP_DAYS) days). It contains your passwords, so keep copies private."
+}
+
+backup_nightly() {
+  need_docker; need_env
+  [ -d /etc/cron.d ] || die "This server has no /etc/cron.d folder. Install cron with: apt install cron"
+  local f
+  f="/etc/cron.d/rhino-lamp-$(project)"
+  printf 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n15 2 * * * root "%s/rhino" backup >> "/var/log/rhino-lamp-%s.log" 2>&1\n' "$PWD" "$(project)" > "$f" ||
+    die "Can't write $f. Run this as root."
+  chmod 644 "$f"
+  echo "Backups will run every night at 2:15 AM. Log: /var/log/rhino-lamp-$(project).log"
+}
+
+restore() {
+  local dir="${1:-}" k old
+  need_docker; need_files; need_env; check_env
+  [ -n "$dir" ] && [ -s "$dir/mysql.sql.gz" ] || die "Say which backup to restore: ./rhino restore FOLDER
+Your backups: $(ls -d "$(get BACKUP_DIR)/$(project)"/20* 2>/dev/null || echo none)"
+  gzip -t "$dir"/*.gz || die "That backup is damaged."
+  confirm restore "This replaces the current databases and website with the backup in $dir." "${2:-}"
+  running mysql || die "MySQL isn't running. Run: ./rhino start"
+  dc stop phpmyadmin web
+  if has_profile python; then dc stop app; fi
+
+  gzip -dc "$dir/mysql.sql.gz" | mysql_root || die "Restoring MySQL failed."
+  for k in MYSQL_PASSWORD MYSQL_ROOT_PASSWORD; do db_password "$k" "$(get "$k")"; done
+  ok "MySQL"
+  if has_profile postgres && [ -s "$dir/postgres.sql.gz" ]; then
+    # The role we're signed in as can't be dropped or created again.
+    k="$(get POSTGRES_USER)"
+    gzip -dc "$dir/postgres.sql.gz" | grep -vE "^(DROP ROLE IF EXISTS|CREATE ROLE) \"?$k\"?;" | postgres_admin >/dev/null || die "Restoring PostgreSQL failed."
+    db_password POSTGRES_PASSWORD "$(get POSTGRES_PASSWORD)"
+    ok "PostgreSQL"
+  fi
+  if [ "$(get DOCUMENT_ROOT)" = ./www ] && [ -s "$dir/www.tar.gz" ]; then
+    old="www.before-restore-$(date +%Y%m%d-%H%M%S)"
+    [ ! -d www ] || mv www "$old"
+    mkdir www
+    tar -xzf "$dir/www.tar.gz" -C www
+    ok "website (the previous one is in $old)"
+  fi
+  start_all --force-recreate
+}
+
+update() {
+  need_docker; need_files; need_env
+  [ -d .git ] || die "This copy wasn't made with git clone, so it can't update itself. See 'Updating' in README.md."
+  backup
+  step "Getting the newest version"
+  git pull --ff-only || die "Git couldn't update, usually because you edited a file that also changed. Nothing was restarted. 'git status' lists your edits."
+  exec ./rhino finish-update # the script itself may have changed
+}
+
+finish_update() {
+  need_files; check_env; check_ports set
+  dc pull --ignore-buildable
+  dc build --pull
+  start_all --force-recreate
+  step "Updated"
+  show_addresses
+}
+
+confirm() { # confirm WORD MESSAGE [--yes]
+  local answer=""
+  [ "${3:-}" != --yes ] || return 0
+  printf '\n%s\nType %s to go ahead: ' "$2" "$1"
+  read -r answer || true
+  [ "$answer" = "$1" ] || die "Nothing was changed."
+}
+
+wipe() {
+  need_docker
+  local name yes="" a v
+  name="$(project)"
+  for a in "$@"; do
+    case "$a" in
+      --yes) yes=--yes ;;
+      COMPOSE_PROJECT_NAME=*) check_args "$a"; name="${a#*=}" ;;
+      *) die "wipe only takes COMPOSE_PROJECT_NAME=name" ;;
+    esac
+  done
+  confirm "$name" "This permanently deletes every database of the install named '$name'. It can't be undone.
+Your backups and website files are kept." "$yes"
+  for a in $(docker ps -aq --filter "label=com.docker.compose.project=$name"); do docker rm -f "$a" >/dev/null; done
+  for v in mysql-data redis-data postgres-data; do
+    if docker volume inspect "${name}_$v" >/dev/null 2>&1; then docker volume rm "${name}_$v" >/dev/null; fi
+  done
+  if [ -f .env ] && [ "$(project)" = "$name" ]; then mv .env ".env.wiped-$(date +%Y%m%d-%H%M%S)"; fi
+  echo "Deleted. Run ./rhino install to start again."
+}
+
+doctor() { # explains problems in plain words, changes nothing
+  local s id state health code
+  PROBLEMS=0
+  step "Checking Rhino LAMP in $PWD"
+  need_docker; ok "Docker works"
+  need_files; ok "this folder is complete"
+  need_env
+  if (check_env); then ok "settings in .env are valid"; else bad "fix the setting named above"; fi
+
+  for s in $(dc config --services 2>/dev/null); do
+    id="$(dc ps -aq "$s" 2>/dev/null || true)"
+    if [ -z "$id" ]; then bad "$s has no container. Run: ./rhino start"; continue; fi
+    state="$(docker inspect -f '{{.State.Status}}' "$id")"
+    health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+    if [ "$state" = running ] && [ "$health" != unhealthy ]; then
+      ok "$s is running ${health:+($health)}"
+    else
+      bad "$s is $state ${health:+($health)}. Its last messages:"
+      docker logs --tail 8 "$id" 2>&1 | sed 's/^/          /'
+    fi
+  done
+
+  if running web; then
+    s="$(stat -c %i "$(get DOCUMENT_ROOT)" 2>/dev/null || true)"
+    if [ -z "$s" ]; then
+      bad "the website folder $(get DOCUMENT_ROOT) is missing. Run: ./rhino install"
+    elif [ "$s" != "$(dc exec -T -w / web stat -c %i /var/www/html 2>/dev/null || true)" ]; then
+      bad "the website folder was replaced while running, so visitors see the old one. Run: ./rhino restart"
+    elif ! dc exec -T -w / -u www-data web sh -c 'for f in /var/www/html/index.*; do [ -r "$f" ] && exit 0; done; exit 1'; then
+      bad "www has no readable index page, so visitors get '403 Forbidden'. Add your site, or fix permissions with: chmod -R a+rX www"
+    else
+      ok "the website folder is connected and has an index page"
+    fi
+    code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$(get HTTP_PORT)/" || true)"
+    case "$code" in 2* | 3*) ok "the website answers on port $(get HTTP_PORT) ($code)" ;; *) bad "the website answers with $code on port $(get HTTP_PORT). See: ./rhino logs web" ;; esac
+  fi
+  if running phpmyadmin; then
+    s="$(dc port phpmyadmin 80)"
+    if [ "$s" = "$(get PMA_BIND):$(get PMA_PORT)" ]; then ok "phpMyAdmin listens on $s"; else bad "phpMyAdmin listens on $s but .env says $(get PMA_BIND):$(get PMA_PORT). Run: ./rhino start"; fi
+  fi
+
+  echo
+  if [ "$PROBLEMS" = 0 ]; then echo "No problems found."; else echo "$PROBLEMS problem(s) found."; return 1; fi
+}
+
+help() {
+  cat <<'EOF'
+Rhino LAMP
+
+  ./rhino install [NAME=value ...]   Set up and start. Passwords are random unless you give them
+  ./rhino set NAME=value ...         Change settings, including passwords, and apply them
+  ./rhino status                     What's running, and the addresses to open
+  ./rhino doctor                     Find out what's wrong, in plain words
+  ./rhino logs [service]             Follow the logs (web, mysql, redis, postgres, app, phpmyadmin)
+  ./rhino start | stop | restart
+  ./rhino backup                     Back up databases, website and settings now
+  ./rhino backup-nightly             Do that every night
+  ./rhino restore FOLDER             Put a backup back
+  ./rhino update                     Back up, then get the newest version
+  ./rhino wipe                       Delete all databases and start over (asks first)
+
+Settings are listed in sample.env. Examples:
+  ./rhino install HTTP_PORT=8090 MYSQL_PASSWORD=my-password
+  ./rhino set PMA_BIND=0.0.0.0       Open phpMyAdmin to your whole network
+EOF
+}
+
+main() {
+  local cmd="${1:-help}" k
+  [ $# -eq 0 ] || shift
+  # A setting exported in your shell would silently beat the one in .env.
+  for k in $(setting_names); do unset "$k"; done
+  case "$cmd" in
+    install | start | restart | status | backup | restore | update | wipe | doctor) "$cmd" "$@" ;;
+    set) set_settings "$@" ;;
+    stop) need_docker; need_env; dc stop ;;
+    logs) need_docker; need_env; dc logs -f --tail 100 "$@" ;;
+    backup-nightly) backup_nightly ;;
+    finish-update) finish_update ;;
+    help | -h | --help) help ;;
+    *) help; die "Unknown command '$cmd'." ;;
+  esac
+}
+
+main "$@"
+exit
