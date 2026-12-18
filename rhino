@@ -150,13 +150,7 @@ mysql_root() { dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mys
 postgres_admin() { dc exec -T postgres sh -c 'exec psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'; }
 
 mysql_password_sql() { # mysql_password_sql USER NEW
-  printf "ALTER USER IF EXISTS '%s'%%' IDENTIFIED BY '%s';\n" "$1" "$2"
-  printf "ALTER USER IF EXISTS '%s'' IDENTIFIED BY '%s';\n" "$1" "$2"
-}
-
-mysql_password_sql() { # mysql_password_sql USER NEW
-  printf "ALTER USER IF EXISTS '%s'%%' IDENTIFIED BY '%s';\n" "$1" "$2"
-  printf "ALTER USER IF EXISTS '%s'' IDENTIFIED BY '%s';\n" "$1" "$2"
+  printf "ALTER USER IF EXISTS '%s'@'%s' IDENTIFIED BY '%s';\n" "$1" '%' "$2" "$1" localhost "$2"
 }
 
 db_password() { # db_password KEY NEW: change a password inside the database itself
