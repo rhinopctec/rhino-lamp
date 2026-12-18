@@ -22,12 +22,12 @@ cd rhino-lamp/
 cp sample.env .env
 // modify .env as needed: at minimum, replace every CHANGE_ME password
 docker compose up -d
-// visit localhost
+// visit localhost:8081
 ```
 
 The first `docker compose up -d` builds the PHP and Python images, which takes 3 to 6 minutes. Later starts take seconds. Run `docker compose ps` and wait until every service shows `(healthy)`. phpMyAdmin has no health check, so it just shows `Up`.
 
-Your LAMP stack is now ready! Open `http://localhost` (or `http://<server-ip>`). From your own network you'll see the status page with versions, extensions and connections. Visitors from the internet only see "Rhino LAMP is running." Replace `www/` with your site.
+Your LAMP stack is now ready! Open `http://localhost:8081` (or `http://<server-ip>:8081`). From your own network you'll see the status page with versions, extensions and connections. Visitors from the internet only see "Rhino LAMP is running." Replace `www/` with your site.
 
 **Shortcut for passwords:** instead of `cp sample.env .env` and editing by hand, run `sh scripts/init-env.sh`. It creates `.env` with strong random passwords. Save a copy of `.env` in your password manager.
 
@@ -82,9 +82,9 @@ Set `COMPOSE_PROFILES` in `.env` (comma separated), then `docker compose up -d`:
 
 ## phpMyAdmin
 
-phpMyAdmin is always on at `http://127.0.0.1:8080` on the server and signs in as the MySQL root user automatically. From your PC, open an SSH tunnel with `ssh -L 8080:127.0.0.1:8080 root@<server>`, then go to `http://localhost:8080`.
+phpMyAdmin is always on at `http://127.0.0.1:8801` on the server and signs in as the MySQL root user automatically. From your PC, open an SSH tunnel with `ssh -L 8801:127.0.0.1:8801 root@<server>`, then go to `http://localhost:8801`.
 
-To open it from any PC on your network without a tunnel, set `PMA_BIND=0.0.0.0` in `.env`, run `docker compose up -d`, then go to `http://<server-ip>:8080`. Only do this on a network where you trust every device, and never on an internet-facing server. Ports opened by Docker bypass `ufw`, so don't rely on it to block this one.
+To open it from any PC on your network without a tunnel, set `PMA_BIND=0.0.0.0` in `.env`, run `docker compose up -d`, then go to `http://<server-ip>:8801`. Only do this on a network where you trust every device, and never on an internet-facing server. Ports opened by Docker bypass `ufw`, so don't rely on it to block this one.
 
 > **There is no login page.** Anyone who can reach phpMyAdmin, including other containers in this stack, has full control of every MySQL database. Never forward its port on your router or publish it through a Cloudflare Tunnel or proxy. To turn it off, run `docker compose stop phpmyadmin`; the next `docker compose up -d` starts it again. To require a login, remove `PMA_USER` and `PMA_PASSWORD` from `docker-compose.yml`.
 >
@@ -98,7 +98,7 @@ Inside the stack, use the service names as hostnames:
 |---|---|---|---|
 | PHP | `mysql:3306` | `postgres:5432` | `redis:6379` + password |
 | Python | `MYSQL_URL` env | `POSTGRES_URL` env | `REDIS_URL` env |
-| Host machine | `127.0.0.1:3306` | `127.0.0.1:5432` | `127.0.0.1:6379` |
+| Host machine | `127.0.0.1:3601` | `127.0.0.1:5431` | `127.0.0.1:6371` |
 
 Credentials are passed to PHP as environment variables (`getenv('MYSQL_PASSWORD')`), so nothing sensitive needs to live in `www/`.
 
@@ -112,11 +112,11 @@ Credentials are passed to PHP as environment variables (`getenv('MYSQL_PASSWORD'
 
 ## HTTPS
 
-- **Cloudflare Tunnel (recommended):** run `cloudflared` on the server and point a public hostname at `http://127.0.0.1:80`. Set `HTTP_BIND=127.0.0.1` so the site is only reachable through the tunnel. Real visitor IPs are logged automatically.
+- **Cloudflare Tunnel (recommended):** run `cloudflared` on the server and point a public hostname at `http://127.0.0.1:8081`. Set `HTTP_BIND=127.0.0.1` so the site is only reachable through the tunnel. Real visitor IPs are logged automatically.
   - If `cloudflared` runs on a different machine, add that machine's IP to `TRUSTED_PROXIES` in `.env` (space separated), then `docker compose up -d web`.
   - Only Cloudflare's edge and `TRUSTED_PROXIES` may set the visitor IP. Anyone else's `CF-Connecting-IP` header is ignored, so visitors can't fake an IP or a private address to see the status page.
 - **Cloudflare proxy (orange cloud, no tunnel):** works as is. Cloudflare's IP ranges are in `bin/php/apache/cloudflare-ips.txt`; refresh them from [cloudflare.com/ips](https://www.cloudflare.com/ips/) now and then and rebuild with `docker compose up -d --build web`.
-- **Certificates on the server:** put `cert.pem` and `cert-key.pem` in `config/ssl/` and uncomment the `*:443` block in `config/apache/sites/000-default.conf`.
+- **Certificates on the server:** put `cert.pem` and `cert-key.pem` in `config/ssl/` and uncomment the `*:443` block in `config/apache/sites/000-default.conf`. The site then answers at `https://<server-ip>:4443`.
 
 ## Backups
 

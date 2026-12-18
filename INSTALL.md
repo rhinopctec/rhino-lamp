@@ -9,7 +9,7 @@ For each step: copy the command, paste it into your server, and check you see wh
 ```
 Visitors ──► Cloudflare ──tunnel──► Your Linux server
                                      └─ Docker · Rhino LAMP
-                                         ├─ Apache + PHP 8.5   (your site, port 80)
+                                         ├─ Apache + PHP 8.5   (your site, port 8081)
                                          ├─ MySQL 8.4 LTS
                                          ├─ Redis
                                          ├─ PostgreSQL          (optional)
@@ -117,7 +117,7 @@ Move with the arrow keys. To save: **Ctrl+O**, **Enter**, then **Ctrl+X** to exi
 |---|---|
 | `TZ` | Your time zone, e.g. `America/New_York`. Default `America/Chicago`. |
 | `COMPOSE_PROFILES` | Extras to start. Default `python,postgres`. Leave it empty for just the website + MySQL + Redis + phpMyAdmin. |
-| `HTTP_PORT` | Change from 80 only if something else already uses port 80. |
+| `HTTP_PORT` | The port your website answers on. Default 8081; change it only if something else already uses it. |
 | `PMA_BIND` | Who can open phpMyAdmin. Default `127.0.0.1`: only the server or an SSH tunnel. `0.0.0.0`: anyone on your network, with no password, so use it only on a network you trust and never on an internet-facing server. |
 
 ⚠️ **Watch out:** don't change any password after step 8. The databases remember the first ones.
@@ -150,7 +150,7 @@ docker compose ps
 
 ### Step 10 – Open it in your browser
 
-On a PC on the same network as the server, go to `http://SERVER-IP`.
+On a PC on the same network as the server, go to `http://SERVER-IP:8081`.
 
 ✅ **You should see:** a status page listing versions and green connections. Visitors from the internet only see *"Rhino LAMP is running."* That's on purpose.
 
@@ -181,11 +181,11 @@ Then in the Cloudflare dashboard:
 
 1. **Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared.**
 2. Copy the install command Cloudflare shows for Debian/Ubuntu and run it on the server.
-3. Under **Public hostname**, pick your domain, set **Service** to `HTTP` and **URL** to `127.0.0.1:80`.
+3. Under **Public hostname**, pick your domain, set **Service** to `HTTP` and **URL** to `127.0.0.1:8081`.
 
 ✅ **You should see:** your domain opens your site from anywhere, and the server's IP no longer answers from outside.
 
-⚠️ **Watch out:** set the URL to `127.0.0.1:80`, **not** the server's IP. With the server IP, every visitor would see the full status page.
+⚠️ **Watch out:** set the URL to `127.0.0.1:8081`, **not** the server's IP. With the server IP, every visitor would see the full status page.
 
 ### Step 13 – Turn on nightly backups
 
@@ -214,13 +214,13 @@ crontab -e
 |---|---|
 | `docker: command not found` | Step 3 didn't finish. Run it again: `curl -fsSL https://get.docker.com \| sh` |
 | `permission denied … docker.sock` | You're not logged in as root. Run `sudo -i`, then `cd /root/docker/rhino-lamp` and try again. |
-| `port is already allocated` / `address already in use` | Something else uses port 80, often an old Apache. Stop it with `systemctl disable --now apache2`, or set `HTTP_PORT=8081` in `.env` and run `docker compose up -d`. |
+| `port is already allocated` / `address already in use` | Another app uses one of the ports. The error shows which. Change the matching `_PORT` line in `.env` (for example `HTTP_PORT=8082`) and run `docker compose up -d`. |
 | A service shows `(unhealthy)` or `Exited` | Read its log, e.g. `docker compose logs mysql` (or `web`, `redis`, `app`). The last lines say what's wrong. |
 | MySQL says `Access denied` after you edited `.env` | Passwords were changed after the first start. On a brand-new install with no data you care about: `docker compose down`, `rm -rf data/mysql/*`, `docker compose up -d`. **This deletes the database.** |
 | `.env already exists` | You ran step 6 before. Skip it and keep the passwords you saved. |
 | Scripts fail with `not found` or `$'\r'` | The files were edited on Windows. Fix them with `sed -i 's/\r$//' scripts/*.sh` |
-| Internet visitors see the full status page | Your tunnel points at the server's IP. Change its URL to `127.0.0.1:80` (step 12). |
-| The browser can't reach `http://SERVER-IP` | Check step 9 first. Then allow port 80 in the server's firewall: `ufw allow 80/tcp`. After step 12 this is expected from outside. |
+| Internet visitors see the full status page | Your tunnel points at the server's IP. Change its URL to `127.0.0.1:8081` (step 12). |
+| The browser can't reach `http://SERVER-IP:8081` | Check step 9 first. Then allow port 8081 in the server's firewall: `ufw allow 8081/tcp`. After step 12 this is expected from outside. |
 
 ## Everyday commands
 
@@ -235,7 +235,7 @@ Run these from the Rhino LAMP folder. If you've logged out and back in, first ru
 | Get updates to Rhino LAMP | `git pull && docker compose up -d --build` |
 | Update to the newest base images | `docker compose pull && docker compose up -d --build` |
 | Open a MySQL console | `docker compose exec mysql mysql -uroot -p` |
-| Use phpMyAdmin (from your PC) | `ssh -L 8080:127.0.0.1:8080 root@SERVER-IP`, then open `http://localhost:8080`. It signs in as root by itself. With `PMA_BIND=0.0.0.0`, skip the tunnel and open `http://SERVER-IP:8080`. |
+| Use phpMyAdmin (from your PC) | `ssh -L 8801:127.0.0.1:8801 root@SERVER-IP`, then open `http://localhost:8801`. It signs in as root by itself. With `PMA_BIND=0.0.0.0`, skip the tunnel and open `http://SERVER-IP:8801`. |
 | Stop everything (data is kept) | `docker compose down` |
 
 For everything else (extensions, Python packages, HTTPS certificates, migrating from sprintcube) see the [README](README.md).
