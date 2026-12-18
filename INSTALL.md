@@ -14,7 +14,7 @@ Visitors ──► Cloudflare ──tunnel──► Your Linux server
                                          ├─ Redis
                                          ├─ PostgreSQL          (optional)
                                          ├─ Python API at /api/ (optional)
-                                         └─ phpMyAdmin          (server-only, no login)
+                                         └─ phpMyAdmin          (server-only by default, no login)
                                      Databases never face the internet.
 ```
 
@@ -118,6 +118,7 @@ Move with the arrow keys. To save: **Ctrl+O**, **Enter**, then **Ctrl+X** to exi
 | `TZ` | Your time zone, e.g. `America/New_York`. Default `America/Chicago`. |
 | `COMPOSE_PROFILES` | Extras to start. Default `python,postgres`. Leave it empty for just the website + MySQL + Redis + phpMyAdmin. |
 | `HTTP_PORT` | Change from 80 only if something else already uses port 80. |
+| `PMA_BIND` | Who can open phpMyAdmin. Default `127.0.0.1`: only the server or an SSH tunnel. `0.0.0.0`: anyone on your network, with no password, so use it only on a network you trust and never on an internet-facing server. |
 
 ⚠️ **Watch out:** don't change any password after step 8. The databases remember the first ones.
 
@@ -234,7 +235,7 @@ Run these from the Rhino LAMP folder. If you've logged out and back in, first ru
 | Get updates to Rhino LAMP | `git pull && docker compose up -d --build` |
 | Update to the newest base images | `docker compose pull && docker compose up -d --build` |
 | Open a MySQL console | `docker compose exec mysql mysql -uroot -p` |
-| Use phpMyAdmin (from your PC) | `ssh -L 8080:127.0.0.1:8080 root@SERVER-IP`, then open `http://localhost:8080`. It signs in as root by itself, so never open this port to your network. |
+| Use phpMyAdmin (from your PC) | `ssh -L 8080:127.0.0.1:8080 root@SERVER-IP`, then open `http://localhost:8080`. It signs in as root by itself. With `PMA_BIND=0.0.0.0`, skip the tunnel and open `http://SERVER-IP:8080`. |
 | Stop everything (data is kept) | `docker compose down` |
 
 For everything else (extensions, Python packages, HTTPS certificates, migrating from sprintcube) see the [README](README.md).

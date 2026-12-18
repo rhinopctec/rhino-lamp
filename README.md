@@ -10,7 +10,7 @@ Based on [sprintcube/docker-compose-lamp](https://github.com/sprintcube/docker-c
 | Redis | **8.10** | Password required, AOF persistence, LRU eviction |
 | PostgreSQL | **18** | Optional (profile `postgres`) |
 | Python | **3.14** + FastAPI 0.168 | Optional (profile `python`), served at `/api/` |
-| phpMyAdmin | 5.2 | Always on, auto-logged in as root, localhost only |
+| phpMyAdmin | 5.2 | Always on, auto-logged in as root, localhost only unless you change `PMA_BIND` |
 
 ## Installation
 
@@ -39,8 +39,8 @@ Your LAMP stack is now ready! Open `http://localhost` (or `http://<server-ip>`).
 | Extensions | Hand-compiled, pinned PECL versions | [`install-php-extensions`](https://github.com/mlocati/docker-php-extension-installer), always matched to the PHP version |
 | Database | MySQL 8.0 with old native auth forced on | MySQL 8.4 LTS, modern auth (legacy switch documented) |
 | Passwords | `tiger` / `docker` | `CHANGE_ME` placeholders, or random 32-character passwords via `init-env.sh` |
-| Ports | MySQL, Redis, phpMyAdmin open on all interfaces | Databases and phpMyAdmin on 127.0.0.1 only |
-| phpMyAdmin | Always on, auto-logged in as root | Always on, auto-logged in as root, but reachable only from the server itself |
+| Ports | MySQL, Redis, phpMyAdmin open on all interfaces | Databases on 127.0.0.1 only, phpMyAdmin too by default |
+| phpMyAdmin | Always on, auto-logged in as root | Always on, auto-logged in as root, but reachable only from the server itself by default |
 | Xdebug | Always installed | Off; enable with `INSTALL_XDEBUG=true` |
 | PHP config | Development | Production base + tuned overrides, errors logged not displayed |
 | Apache | Defaults | Version hidden, dotfiles and backups blocked, security headers, Cloudflare real IP |
@@ -84,9 +84,11 @@ Set `COMPOSE_PROFILES` in `.env` (comma separated), then `docker compose up -d`:
 
 phpMyAdmin is always on at `http://127.0.0.1:8080` on the server and signs in as the MySQL root user automatically. From your PC, open an SSH tunnel with `ssh -L 8080:127.0.0.1:8080 root@<server>`, then go to `http://localhost:8080`.
 
-> **There is no login page.** Anyone who can reach phpMyAdmin, including other containers in this stack, has full control of every MySQL database. Keep it bound to 127.0.0.1 and never publish it through a tunnel or proxy. To turn it off, run `docker compose stop phpmyadmin`; the next `docker compose up -d` starts it again. To require a login, remove `PMA_USER` and `PMA_PASSWORD` from `docker-compose.yml`.
+To open it from any PC on your network without a tunnel, set `PMA_BIND=0.0.0.0` in `.env`, run `docker compose up -d`, then go to `http://<server-ip>:8080`. Only do this on a network where you trust every device, and never on an internet-facing server. Ports opened by Docker bypass `ufw`, so don't rely on it to block this one.
+
+> **There is no login page.** Anyone who can reach phpMyAdmin, including other containers in this stack, has full control of every MySQL database. Never forward its port on your router or publish it through a Cloudflare Tunnel or proxy. To turn it off, run `docker compose stop phpmyadmin`; the next `docker compose up -d` starts it again. To require a login, remove `PMA_USER` and `PMA_PASSWORD` from `docker-compose.yml`.
 >
-> **phpMyAdmin 5.2.3 has unpatched CVEs** (CVE-2026-119427 SQL injection in Designer, CVE-2026-119561 WebAuthn 2FA bypass), another reason to keep it off the network.
+> **phpMyAdmin 5.2.3 has unpatched CVEs** (CVE-2026-119427 SQL injection in Designer, CVE-2026-119561 WebAuthn 2FA bypass), another reason to keep it off the internet.
 
 ## Connecting from code
 

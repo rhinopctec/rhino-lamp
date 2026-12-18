@@ -162,13 +162,14 @@ services:
 
   # ---------------------------------------------------------------- phpMyAdmin (always on, auto-login as root)
   # No login page: anyone who can reach this port controls every database.
-  # Keep it bound to 127.0.0.1 and use an SSH tunnel. Never publish it.
+  # PMA_BIND in .env sets who can reach it: 127.0.0.1 (default) = this server or an SSH
+  # tunnel, 0.0.0.0 = the whole network. Never expose it to the internet.
   phpmyadmin:
     image: phpmyadmin:${PMA_VERSION:-5.2}
     container_name: ${COMPOSE_PROJECT_NAME:-rhino-lamp}-phpmyadmin
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${PMA_PORT:-8080}:80"
+      - "${PMA_BIND:-127.0.0.1}:${PMA_PORT:-8080}:80"
     environment:
       PMA_HOST: mysql
       PMA_PORT: 3306
