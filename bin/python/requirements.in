@@ -1,0 +1,19 @@
+# Core (requested)
+fastapi
+uvicorn[standard]
+sqlalchemy
+pydantic
+bcrypt
+cryptography
+httpx
+psycopg[binary]
+# Added: commonly needed with the above
+python-multipart      # form + file uploads in FastAPI
+pydantic-settings     # settings from env / .env
+email-validator       # pydantic EmailStr
+pymysql               # SQLAlchemy driver for MySQL (pure Python)
+redis                 # Redis client
+alembic               # database migrations
+pyjwt                 # JWT tokens
+jinja2                # HTML templates
+python-dotenv         # load .env files
