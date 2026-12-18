@@ -5,6 +5,12 @@ docker-compose.override.yml
 # Your website (created by ./rhino install, never touched by updates)
 /www/
 /www.before-restore-*/
+# Your other websites (created by ./rhino site add), and their Apache files with passwords
+/sites/*
+!/sites/README.md
+/sites.before-restore-*/
+/config/apache/sites/*
+!/config/apache/sites/000-default.conf
 # Certificates and database dumps
 config/ssl/*
 !config/ssl/.gitkeep

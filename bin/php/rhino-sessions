@@ -1,0 +1,8 @@
+#!/bin/sh
+# Gives every extra website its own session folder. Runs when the container starts and
+# after ./rhino site add.
+for c in /etc/apache2/sites-enabled/site-*.conf; do
+  [ -f "$c" ] || continue
+  d="${c##*/site-}"
+  install -d -o www-data -g www-data -m 700 "/var/lib/php/sessions/${d%.conf}" || exit 1
+done

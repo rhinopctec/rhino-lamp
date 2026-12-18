@@ -2,6 +2,7 @@
 # Rhino LAMP helper. Run ./rhino help for the list of commands.
 # It always works on the folder it lives in, whatever folder you run it from.
 set -euo pipefail
+umask 022
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 
 ok()   { printf '  ok    %s\n' "$*"; }
@@ -51,6 +52,8 @@ Docker reads a \$ as a variable and would silently cut the password short." ;;
       [[ "$v" =~ ^((python|postgres)(,(python|postgres))?)?$ ]] || die "$k can be python, postgres, python,postgres or empty." ;;
     MYSQL_USER | MYSQL_DATABASE | POSTGRES_USER | POSTGRES_DB)
       [[ "$v" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "$k may only contain letters, numbers and underscore." ;;
+    MAIN_DOMAINS)
+      [[ "$v" =~ ^([a-z0-9.-]+(\ [a-z0-9.-]+)*)?$ ]] || die "$k must be domain names in lowercase, separated by spaces, or empty." ;;
     BACKUP_KEEP_DAYS)
       [[ "$v" =~ ^[0-9]+$ ]] || die "$k must be a number of days." ;;
     BACKUP_DIR)
@@ -98,9 +101,9 @@ need_docker() {
 need_files() {
   local f
   for f in docker-compose.yml sample.env bin/php/Dockerfile bin/python/Dockerfile app/main.py config/php/php.ini \
-    config/mysql/rhino.cnf config/apache/sites/000-default.conf config/default-site/index.php; do
+    config/mysql/rhino.cnf config/apache/sites/000-default.conf config/default-site/index.php config/default-site/new-site.php sites/README.md; do
     [ -s "$f" ] || die "$PWD/$f is missing, so this folder isn't a complete copy of Rhino LAMP.
-Your databases are not in this folder. To repair it, keep your .env and www folder and get the rest again with: git checkout -- ."
+Your databases are not in this folder. To repair it, keep your .env, www, sites and config folders and get the rest again with: git checkout -- ."
   done
 }
 
@@ -126,6 +129,7 @@ start_all() {
     doctor || true
     die "Not everything started. The FAIL lines above say what to fix."
   fi
+  sync_sites
 }
 
 show_addresses() {
@@ -142,11 +146,16 @@ show_addresses() {
     echo "phpMyAdmin: http://$ip:$(get PMA_PORT)  (signs in as root: anyone on your network can use it)"
   fi
   echo "Your site:  $PWD/www"
+  local d
+  for d in $(site_domains); do echo "Also:       $d  ($PWD/sites/$d)"; done
 }
 
 # ----------------------------------------------------------------- databases
 
 mysql_root() { dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'; }
+mysql_dump() { dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --single-transaction --routines --events --triggers "$@"' sh "$@"; }
+check_dump() { gzip -dc "$1" | tail -n 1 | grep 'Dump completed' >/dev/null; }
+random_password() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 postgres_admin() { dc exec -T postgres sh -c 'exec psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'; }
 
 mysql_password_sql() { # mysql_password_sql USER NEW
@@ -161,6 +170,262 @@ db_password() { # db_password KEY NEW: change a password inside the database its
       mysql_password_sql "$u" "$2" | mysql_root ;;
     POSTGRES_PASSWORD)
       postgres_admin <<< "ALTER USER \"$(get POSTGRES_USER)\" PASSWORD '$2';" >/dev/null ;;
+  esac
+}
+
+# ------------------------------------------------------------------ websites
+# www is the main website. Each extra one has a folder sites/DOMAIN, a MySQL database
+# with its own login, and an Apache file that ties them together and holds the password.
+
+site_conf() { echo "config/apache/sites/site-$1.conf"; }
+
+site_domains() {
+  local f
+  for f in config/apache/sites/site-*.conf; do
+    if [ -f "$f" ]; then f="${f##*/site-}"; echo "${f%.conf}"; fi
+  done
+}
+
+conf_names() { awk '$1 == "ServerName" || $1 == "ServerAlias" { for (i = 2; i <= NF; i++) print $i }' "$1"; }
+conf_value() { awk -v k="$2" '$1 == "SetEnv" && $2 == k { gsub(/"/, "", $3); print $3; exit }' "$1"; }
+
+name_owner() { # name_owner NAME: which website answers to this name, if any
+  local d
+  case " $(get MAIN_DOMAINS) " in *" $1 "*) echo "the main website"; return ;; esac
+  for d in $(site_domains); do
+    if conf_names "$(site_conf "$d")" | grep -Fx -- "$1" >/dev/null; then echo "$d"; return; fi
+  done
+}
+
+db_owner() { # db_owner NAME: which website uses this database, if any
+  local d
+  case "$1" in "$(get MYSQL_DATABASE)" | "$(get MYSQL_USER)") echo "the main website"; return ;; esac
+  for d in $(site_domains); do
+    if [ "$(conf_value "$(site_conf "$d")" MYSQL_DATABASE)" = "$1" ]; then echo "$d"; return; fi
+  done
+}
+
+check_domain() {
+  local re='^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$'
+  [[ "$1" =~ $re ]] && [ ${#1} -le 200 ] || die "'$1' isn't a domain name. Write it like shop.example.com, without http:// or slashes."
+}
+
+need_site() {
+  [ -n "${1:-}" ] || die "Say which website, for example: ./rhino site $2 shop.example.com"
+  check_domain "$1"
+  [ -f "$(site_conf "$1")" ] || die "There is no website '$1'. See: ./rhino site list"
+}
+
+need_running() {
+  need_docker; need_files; need_env; check_env
+  running mysql && running web || die "Rhino LAMP isn't running. Run: ./rhino start"
+}
+
+site_db_sql() { # site_db_sql DOMAIN: create or repair a website's database and login
+  local c db
+  c="$(site_conf "$1")"; db="$(conf_value "$c" MYSQL_DATABASE)"
+  printf "CREATE DATABASE IF NOT EXISTS \`%s\`;\n" "$db"
+  printf "CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY '%s';\n" "$db" "$(conf_value "$c" MYSQL_PASSWORD)"
+  mysql_password_sql "$db" "$(conf_value "$c" MYSQL_PASSWORD)"
+  # An unescaped _ matches any character here, which would open other databases too.
+  printf "GRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'%%';\n" "${db//_/\\_}" "$db"
+}
+
+sync_sites() { # after a restore or wipe, a website's database login may be gone
+  local d
+  if [ -z "$(site_domains)" ]; then return 0; fi
+  for d in $(site_domains); do site_db_sql "$d"; done | mysql_root || die "Couldn't prepare the websites' databases."
+}
+
+site_code() { curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Host: $1" "http://127.0.0.1:$(get HTTP_PORT)/" || true; }
+
+reload_web() { # apply website changes without interrupting the other websites
+  local out
+  if ! out="$(dc exec -T -w / web sh -c 'rhino-sessions && apache2ctl configtest' 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  dc exec -T -w / web apache2ctl graceful >/dev/null 2>&1 || return 1
+  sleep 2
+}
+
+write_site_conf() { # write_site_conf DATABASE PASSWORD DOMAIN [ALIAS...]
+  local db="$1" p="$2" d="$3"
+  shift 3
+  (umask 077; cat > "$(site_conf "$d")") <<CONF
+# Made by ./rhino site add. Holds this website's database login: keep it private.
+# After editing, run: ./rhino restart
+<VirtualHost *:80>
+    ServerName $d
+${1:+    ServerAlias $*
+}    DocumentRoot /var/www/sites/$d
+    <Directory /var/www/sites/$d>
+        Options -Indexes +FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # What getenv() returns in this website's PHP code
+    SetEnv MYSQL_DATABASE "$db"
+    SetEnv MYSQL_USER "$db"
+    SetEnv MYSQL_PASSWORD "$p"
+
+    # Separate sessions, so signing in to one website never counts on another
+    php_value session.save_handler files
+    php_value session.save_path /var/lib/php/sessions/$d
+
+    # Tell PHP when the visitor came over HTTPS through a tunnel
+    SetEnvIf X-Forwarded-Proto "^https\$" HTTPS=on
+
+    ErrorLog \${APACHE_LOG_DIR}/error.log
+    CustomLog \${APACHE_LOG_DIR}/access.log combined
+</VirtualHost>
+CONF
+}
+
+site_add() {
+  local d n owner db base i=2 names=("${@,,}")
+  [ $# -gt 0 ] || die "Say the domain, for example: ./rhino site add shop.example.com
+Other names for the same website go after it: ./rhino site add example.com www.example.com"
+  for n in "${names[@]}"; do check_domain "$n"; done
+  need_running
+  for n in "${names[@]}"; do
+    owner="$(name_owner "$n")"
+    [ -z "$owner" ] || die "$n is already used by $owner."
+  done
+  d="${names[0]}"
+  base="${d//[^a-z0-9]/_}"; base="${base:0:32}"; db="$base" # MySQL logins stop at 32 characters
+  while [ -n "$(db_owner "$db")" ]; do db="${base:0:28}_$i"; i=$((i + 1)); done
+
+  step "Adding $d"
+  if [ -z "$(ls -A "sites/$d" 2>/dev/null)" ]; then
+    mkdir -p "sites/$d"
+    cp config/default-site/new-site.php "sites/$d/index.php"
+    ok "put a sample page in $PWD/sites/$d"
+  else
+    ok "kept the files already in $PWD/sites/$d"
+  fi
+  write_site_conf "$db" "$(random_password)" "${names[@]}"
+  if ! { site_db_sql "$d" | mysql_root; }; then rm -f "$(site_conf "$d")"; die "Creating the database failed, so $d was not added."; fi
+  ok "database and login '$db'"
+  if ! reload_web; then rm -f "$(site_conf "$d")"; die "Apache refused the new website, so $d was not added."; fi
+  case "$(site_code "$d")" in
+    2* | 3*) ok "$d answers" ;;
+    *) die "$d was added but doesn't answer properly. Run: ./rhino doctor" ;;
+  esac
+  cat <<EOT
+
+Files:     $PWD/sites/$d
+Database:  host mysql, name and user $db
+Password:  in $PWD/$(site_conf "$d")
+           PHP code can use getenv('MYSQL_DATABASE'), getenv('MYSQL_USER') and getenv('MYSQL_PASSWORD')
+
+Next, point $d at this server:
+  Public website:   add it to your Cloudflare Tunnel as HTTP, 127.0.0.1:$(get HTTP_PORT)
+  On your network:  add it to your DNS with this server's IP, then open http://$d:$(get HTTP_PORT)
+EOT
+}
+
+site_list() {
+  local d
+  need_env
+  printf '%-34s %-38s %s\n' WEBSITE FOLDER DATABASE
+  printf '%-34s %-38s %s\n' "main website" "$(get DOCUMENT_ROOT)" "$(get MYSQL_DATABASE)"
+  for d in $(site_domains); do
+    printf '%-34s %-38s %s\n' "$d" "./sites/$d" "$(conf_value "$(site_conf "$d")" MYSQL_DATABASE)"
+    conf_names "$(site_conf "$d")" | tail -n +2 | sed 's/^/  also /'
+  done
+}
+
+backup_site() { # backup_site DOMAIN FOLDER
+  local db
+  mkdir -p "$2/sites" || die "Can't write to $2."
+  db="$(conf_value "$(site_conf "$1")" MYSQL_DATABASE)"
+  mysql_dump "$db" | gzip > "$2/sites/$1.sql.gz" || die "Backing up the database of $1 failed. No backup was saved."
+  check_dump "$2/sites/$1.sql.gz" || die "The database backup of $1 is incomplete. No backup was saved."
+  tar -czf "$2/sites/$1.tar.gz" -C "sites/$1" . || [ $? = 1 ] || die "Backing up the files of $1 failed. No backup was saved."
+  cp "$(site_conf "$1")" "$2/sites/$1.conf" || die "Backing up the settings of $1 failed. No backup was saved."
+}
+
+keep_copy() ( # keep_copy REASON DOMAIN: a backup of one website. Prints where it is
+  umask 077
+  dest="$(get BACKUP_DIR)/$(project)/$1-$2-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "sites/$2" # so a website whose folder is gone can still be removed or restored
+  backup_site "$2" "$dest"
+  echo "$dest"
+)
+
+place_site_files() { # place_site_files ARCHIVE DOMAIN [FOLDER FOR THE OLD FILES]
+  local new="sites/.restoring-$2"
+  rm -rf "$new"; mkdir -p "$new"
+  tar -xzf "$1" -C "$new" || die "Unpacking the files of $2 failed. Its current files are unchanged."
+  if [ -d "sites/$2" ]; then
+    if [ -n "${3:-}" ]; then mkdir -p "$3"; mv "sites/$2" "$3/$2"; else rm -rf "sites/$2"; fi
+  fi
+  mv "$new" "sites/$2"
+}
+
+site_remove() {
+  local d="${1:-}" db copy
+  d="${d,,}"
+  need_running
+  need_site "$d" remove
+  confirm "$d" "This removes the website $d: its files, its database and its settings.
+A backup is made first." "${2:-}"
+  copy="$(keep_copy removed "$d")" || die "$d was not removed, because its backup failed."
+  db="$(conf_value "$(site_conf "$d")" MYSQL_DATABASE)"
+  rm -f "$(site_conf "$d")"
+  reload_web || die "Apache couldn't apply the change. Run: ./rhino doctor"
+  printf "DROP DATABASE IF EXISTS \`%s\`;\nDROP USER IF EXISTS '%s'@'%%';\n" "$db" "$db" | mysql_root || die "Deleting the database $db failed."
+  rm -rf "sites/${d:?}"
+  echo "Removed $d. To bring it back: ./rhino site restore $d $copy"
+}
+
+site_restore() {
+  local d="${1:-}" dir="${2:-}" db n owner copy=""
+  d="${d,,}"
+  [ -n "$d" ] && [ -n "$dir" ] || die "Say which website and which backup: ./rhino site restore shop.example.com FOLDER
+Backups: $(ls -d "$(get BACKUP_DIR)/$(project)"/*/ 2>/dev/null || echo none)"
+  check_domain "$d"
+  need_running
+  for n in conf sql.gz tar.gz; do [ -s "$dir/sites/$d.$n" ] || die "That backup doesn't have the website $d."; done
+  gzip -t "$dir/sites/$d".*.gz || die "That backup is damaged."
+  for n in $(conf_names "$dir/sites/$d.conf"); do
+    owner="$(name_owner "$n")"
+    [ -z "$owner" ] || [ "$owner" = "$d" ] || die "$n is now used by $owner."
+  done
+  db="$(conf_value "$dir/sites/$d.conf" MYSQL_DATABASE)"
+  owner="$(db_owner "$db")"
+  [ -z "$owner" ] || [ "$owner" = "$d" ] || die "The database $db is now used by $owner."
+  confirm "$d" "This replaces the files and database of $d with the backup in $dir.
+Other websites are not touched." "${3:-}"
+  if [ -f "$(site_conf "$d")" ]; then
+    copy="$(keep_copy before-restore "$d")" || die "Nothing was changed, because saving the current version failed."
+    db="$(conf_value "$(site_conf "$d")" MYSQL_DATABASE)"
+  else
+    cp "$dir/sites/$d.conf" "$(site_conf "$d")"
+  fi
+  {
+    printf "DROP DATABASE IF EXISTS \`%s\`;\n" "$db"
+    site_db_sql "$d"
+    printf "USE \`%s\`;\n" "$db"
+    gzip -dc "$dir/sites/$d.sql.gz"
+  } | mysql_root || die "Restoring the database of $d failed.${copy:+ The version from before is in $copy}"
+  place_site_files "$dir/sites/$d.tar.gz" "$d"
+  reload_web || die "Apache couldn't apply the change. Run: ./rhino doctor"
+  echo "Restored $d.${copy:+ The version from before is in $copy}"
+}
+
+site() {
+  local cmd="${1:-}"
+  [ $# -eq 0 ] || shift
+  case "$cmd" in
+    add | list | remove | restore) "site_$cmd" "$@" ;;
+    *) die "Use one of:
+  ./rhino site add shop.example.com
+  ./rhino site list
+  ./rhino site remove shop.example.com
+  ./rhino site restore shop.example.com FOLDER" ;;
   esac
 }
 
@@ -185,7 +450,7 @@ See 'Upgrading from version 1' in README.md to move them, or to start fresh: mv 
     created=1
     for a in "$@"; do put "${a%%=*}" "${a#*=}"; done
     for k in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD POSTGRES_PASSWORD REDIS_PASSWORD; do
-      [ -n "$(get "$k")" ] || put "$k" "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+      [ -n "$(get "$k")" ] || put "$k" "$(random_password)"
     done
     if volume_exists mysql-data || volume_exists postgres-data; then
       a="$(project)"; rm -f .env
@@ -271,21 +536,18 @@ restart() {
 
 status() { need_docker; need_env; dc ps -a --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'; echo; show_addresses; }
 
-backup() {
+backup() ( # in a subshell, so its private file mode doesn't reach anything that runs later
   need_docker; need_env
-  local root stamp dest tmp
   root="$(get BACKUP_DIR)/$(project)"
   stamp="$(date +%Y%m%d-%H%M%S)"; dest="$root/$stamp"; tmp="$root/.partial-$stamp"
   umask 077
   mkdir -p "$tmp" || die "Can't write to $root."
-  # shellcheck disable=SC2064 # expand now, $tmp is local
-  trap "rm -rf '$tmp'" EXIT
+  trap 'rm -rf "$tmp"' EXIT
   step "Backing up to $dest"
 
   running mysql || die "MySQL isn't running, so there is nothing to back up from. Run: ./rhino doctor"
-  dc exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --all-databases --single-transaction --routines --events --triggers' |
-    gzip > "$tmp/mysql.sql.gz" || die "The MySQL backup failed. No backup was saved."
-  gzip -dc "$tmp/mysql.sql.gz" | tail -n 1 | grep 'Dump completed' >/dev/null || die "The MySQL backup is incomplete. No backup was saved."
+  mysql_dump --all-databases | gzip > "$tmp/mysql.sql.gz" || die "The MySQL backup failed. No backup was saved."
+  check_dump "$tmp/mysql.sql.gz" || die "The MySQL backup is incomplete. No backup was saved."
   ok "MySQL"
 
   if has_profile postgres; then
@@ -300,12 +562,13 @@ backup() {
   tar -czf "$tmp/config.tar.gz" config app || die "Backing up the config failed. No backup was saved."
   cp .env "$tmp/env.backup"
   ok "website, config and settings"
+  for d in $(site_domains); do backup_site "$d" "$tmp"; ok "$d"; done
 
   mv "$tmp" "$dest"
   trap - EXIT
   find "$root" -mindepth 1 -maxdepth 1 -type d -name '20[0-9][0-9][0-9][0-9][0-9][0-9]-*' -mtime "+$(get BACKUP_KEEP_DAYS)" -exec rm -rf {} +
   echo "Finished: $dest (keeping $(get BACKUP_KEEP_DAYS) days). It contains your passwords, so keep copies private."
-}
+)
 
 backup_nightly() {
   need_docker; need_env
@@ -319,12 +582,15 @@ backup_nightly() {
 }
 
 restore() {
-  local dir="${1:-}" k old
+  local dir="${1:-}" k d f old
   need_docker; need_files; need_env; check_env
   [ -n "$dir" ] && [ -s "$dir/mysql.sql.gz" ] || die "Say which backup to restore: ./rhino restore FOLDER
 Your backups: $(ls -d "$(get BACKUP_DIR)/$(project)"/20* 2>/dev/null || echo none)"
-  gzip -t "$dir"/*.gz || die "That backup is damaged."
-  confirm restore "This replaces the current databases and website with the backup in $dir." "${2:-}"
+  for f in "$dir"/*.gz "$dir"/sites/*.gz; do
+    if [ -e "$f" ]; then gzip -t "$f" || die "That backup is damaged."; fi
+  done
+  confirm restore "This replaces the current databases and websites with the backup in $dir.
+Websites added after that backup are kept." "${2:-}"
   running mysql || die "MySQL isn't running. Run: ./rhino start"
   dc stop phpmyadmin web
   if has_profile python; then dc stop app; fi
@@ -352,6 +618,15 @@ Your backups: $(ls -d "$(get BACKUP_DIR)/$(project)"/20* 2>/dev/null || echo non
     tar -xzf "$dir/www.tar.gz" -C www
     ok "website (the previous one is in $old)"
   fi
+  old="sites.before-restore-$(date +%Y%m%d-%H%M%S)"
+  for f in "$dir"/sites/*.conf; do
+    [ -f "$f" ] || continue
+    d="${f##*/}"; d="${d%.conf}"
+    cp "$f" "$(site_conf "$d")"
+    place_site_files "$dir/sites/$d.tar.gz" "$d" "$old"
+    ok "$d (any previous files are in $old)"
+  done
+  # Also gives every website its database login back: the old list of logins was restored.
   start_all --force-recreate
 }
 
@@ -365,6 +640,12 @@ update() {
 }
 
 finish_update() {
+  # Older versions downloaded updates with the backup's private file mode, which locked
+  # the website and the Python app out of their own files.
+  if [ -d .git ]; then
+    git ls-files -z | xargs -0 chmod a+rX
+    git ls-tree -rdz --name-only HEAD | xargs -0 chmod a+rX
+  fi
   need_files; check_env; check_ports set
   dc pull --ignore-buildable
   dc build --pull
@@ -393,7 +674,7 @@ wipe() {
     esac
   done
   confirm "$name" "This permanently deletes every database of the install named '$name'. It can't be undone.
-Your backups and website files are kept." "$yes"
+Your backups and website files are kept. Extra websites get new, empty databases." "$yes"
   for a in $(docker ps -aq --filter "label=com.docker.compose.project=$name"); do docker rm -f "$a" >/dev/null; done
   for v in mysql-data redis-data postgres-data; do
     if docker volume inspect "${name}_$v" >/dev/null 2>&1; then docker volume rm "${name}_$v" >/dev/null; fi
@@ -403,7 +684,7 @@ Your backups and website files are kept." "$yes"
 }
 
 doctor() { # explains problems in plain words, changes nothing
-  local s id state health code
+  local s d id state health code
   PROBLEMS=0
   step "Checking Rhino LAMP in $PWD"
   need_docker; ok "Docker works"
@@ -435,9 +716,36 @@ doctor() { # explains problems in plain words, changes nothing
     else
       ok "the website folder is connected and has an index page"
     fi
+    for d in sites:/var/www/sites config/apache/sites:/etc/apache2/sites-enabled; do
+      [ "$(stat -c %i "${d%%:*}" 2>/dev/null || true)" = "$(dc exec -T -w / web stat -c %i "${d#*:}" 2>/dev/null || true)" ] ||
+        bad "the folder ${d%%:*} was replaced while running. Run: ./rhino restart"
+    done
     code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$(get HTTP_PORT)/" || true)"
     case "$code" in 2* | 3*) ok "the website answers on port $(get HTTP_PORT) ($code)" ;; *) bad "the website answers with $code on port $(get HTTP_PORT). See: ./rhino logs web" ;; esac
   fi
+  for d in $(site_domains); do
+    if [ ! -d "sites/$d" ]; then
+      bad "the folder of $d is missing. Restore it (./rhino site restore) or remove the website (./rhino site remove $d)"
+      continue
+    fi
+    if running web; then
+      code="$(site_code "$d")"
+      case "$code" in
+        2* | 3* | 401) ok "$d answers ($code)" ;;
+        403) bad "$d answers with 403. Give it an index page, or fix permissions with: chmod -R a+rX sites/$d" ;;
+        *) bad "$d answers with $code. See: ./rhino logs web" ;;
+      esac
+    fi
+    if running mysql; then
+      s="$(conf_value "$(site_conf "$d")" MYSQL_DATABASE)"
+      if conf_value "$(site_conf "$d")" MYSQL_PASSWORD |
+        dc exec -T mysql sh -c 'read -r p; MYSQL_PWD="$p" exec mysql -h 127.0.0.1 -u"$1" "$1" -e "SELECT 1"' sh "$s" >/dev/null 2>&1; then
+        ok "$d can use its database"
+      else
+        bad "$d can't sign in to its database $s. Run: ./rhino start"
+      fi
+    fi
+  done
   if running phpmyadmin; then
     s="$(dc port phpmyadmin 80)"
     if [ "$s" = "$(get PMA_BIND):$(get PMA_PORT)" ]; then ok "phpMyAdmin listens on $s"; else bad "phpMyAdmin listens on $s but .env says $(get PMA_BIND):$(get PMA_PORT). Run: ./rhino start"; fi
@@ -457,7 +765,11 @@ Rhino LAMP
   ./rhino doctor                     Find out what's wrong, in plain words
   ./rhino logs [service]             Follow the logs (web, mysql, redis, postgres, app, phpmyadmin)
   ./rhino start | stop | restart
-  ./rhino backup                     Back up databases, website and settings now
+  ./rhino site add DOMAIN            Add a website, with its own folder and database
+  ./rhino site list
+  ./rhino site remove DOMAIN         Remove one (backs it up first)
+  ./rhino site restore DOMAIN FOLDER Put one website back from a backup
+  ./rhino backup                     Back up databases, websites and settings now
   ./rhino backup-nightly             Do that every night
   ./rhino restore FOLDER             Put a backup back
   ./rhino update                     Back up, then get the newest version
@@ -475,7 +787,7 @@ main() {
   # A setting exported in your shell would silently beat the one in .env.
   for k in $(setting_names); do unset "$k"; done
   case "$cmd" in
-    install | start | restart | status | backup | restore | update | wipe | doctor) "$cmd" "$@" ;;
+    install | start | restart | status | backup | restore | update | wipe | doctor | site) "$cmd" "$@" ;;
     set) set_settings "$@" ;;
     stop) need_docker; need_env; dc stop ;;
     logs) need_docker; need_env; dc logs -f --tail 100 "$@" ;;

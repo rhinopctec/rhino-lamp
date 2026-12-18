@@ -12,7 +12,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the upgrade test installs an older version first
       - name: Check the scripts
-        run: shellcheck -S warning rhino tests/smoke.sh
+        run: shellcheck -S warning rhino tests/smoke.sh bin/php/rhino-sessions
       - name: Install for real and replay past failures
         run: tests/smoke.sh

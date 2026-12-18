@@ -31,7 +31,8 @@ To choose your own settings, add them to the command. Any name in [sample.env](s
 | `./rhino set NAME=value` | Changes settings, including passwords, and applies them |
 | `./rhino logs web` | Follows a log (`web`, `mysql`, `redis`, `postgres`, `app`, `phpmyadmin`) |
 | `./rhino start`, `stop`, `restart` | What they say |
-| `./rhino backup` | Backs up databases, website and settings now |
+| `./rhino site add DOMAIN` | Adds another website ([more](#several-websites)) |
+| `./rhino backup` | Backs up databases, websites and settings now |
 | `./rhino backup-nightly` | Does that every night at 2:15 AM |
 | `./rhino restore FOLDER` | Puts a backup back |
 | `./rhino update` | Backs up, then gets the newest version |
@@ -54,6 +55,7 @@ To choose your own settings, add them to the command. Any name in [sample.env](s
 | What | Where |
 |---|---|
 | Your website | `www/` in this folder. Git ignores it, so updates never touch it |
+| Other websites | `sites/DOMAIN/`. Git ignores them too |
 | Databases | Docker volumes, outside this folder |
 | Backups | `/var/backups/rhino-lamp/<name>/` (`BACKUP_DIR`) |
 | Settings and passwords | `.env` in this folder. Keep a copy in your password manager |
@@ -68,6 +70,35 @@ Inside the stack, use the service names and the standard ports, not the ports ab
 | Python | `MYSQL_URL` | `POSTGRES_URL` | `REDIS_URL` |
 
 PHP gets the logins as environment variables: `getenv('MYSQL_DATABASE')`, `getenv('MYSQL_USER')`, `getenv('MYSQL_PASSWORD')`, and the same with `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`. Nothing secret needs to be in `www/`.
+
+## Several websites
+
+```bash
+./rhino site add shop.example.com
+./rhino site add example.org www.example.org
+```
+
+Each website gets its own folder (`sites/shop.example.com/`), its own MySQL database and login, and its own sessions. They all share the same port, and Apache picks the right one by its domain name. The same `getenv('MYSQL_DATABASE')`, `getenv('MYSQL_USER')` and `getenv('MYSQL_PASSWORD')` return the right login in each one. The main website stays in `www/`.
+
+| Command | What it does |
+|---|---|
+| `./rhino site list` | Shows every website, its folder and its database |
+| `./rhino site remove DOMAIN` | Removes a website, after backing it up (asks first) |
+| `./rhino site restore DOMAIN FOLDER` | Puts one website back from any backup, without touching the others |
+
+**Point each domain at the server**
+
+- **Public:** in your Cloudflare Tunnel, add a public hostname for each domain. They all use type `HTTP` and URL `127.0.0.1:8081`. Cloudflare takes care of HTTPS.
+- **Your network only:** add each name to your DNS with the server's IP, then open `http://shop.example.com:8081`.
+
+**Good to know**
+
+- The main website answers to every name that no other website uses. To show "404 Not Found" for unknown names instead, name its own domains: `./rhino set "MAIN_DOMAINS=example.com www.example.com"`.
+- PHP can read a website's files but not change them. If a website needs to save uploads, give it that one folder: `chown -R 33:33 sites/DOMAIN/uploads`.
+- To serve a subfolder such as `public/` (Laravel, Symfony), change `DocumentRoot` in `config/apache/sites/site-DOMAIN.conf`, then run `./rhino restart`.
+- PostgreSQL, Redis, APCu and the Python API are shared. Give each website its own key prefix in Redis and APCu.
+
+> **Only host websites you trust together.** They share one Apache and PHP, so someone who breaks into one can read the others' files and probably their passwords. Websites of different customers belong in separate installs.
 
 ## phpMyAdmin
 
@@ -100,7 +131,7 @@ Use strong passwords first. Only Cloudflare and `TRUSTED_PROXIES` can report a v
 |---|---|---|
 | PHP limits | `config/php/php.ini` | `./rhino restart` |
 | MySQL tuning | `config/mysql/rhino.cnf` | `./rhino restart` |
-| Extra sites | Add a `.conf` file in `config/apache/sites/` | `./rhino restart` |
+| One website's Apache settings | `config/apache/sites/site-DOMAIN.conf` | `./rhino restart` |
 | PHP extensions | The list in `bin/php/Dockerfile` ([names](https://github.com/mlocati/docker-php-extension-installer#supported-php-extensions)) | `./rhino install` |
 | Python packages | `bin/python/requirements.in`, then regenerate `requirements.txt` with `uv pip compile --python-version 3.14 bin/python/requirements.in -o bin/python/requirements.txt` | `./rhino install` |
 | Python app | `app/` | `./rhino restart` |
@@ -113,7 +144,7 @@ PHP comes with apcu, bcmath, calendar, exif, gd, gettext, gmp, igbinary, imagick
 ./rhino update
 ```
 
-If your copy came from a zip file, it can't update itself. Back up, download the new version into a new folder, copy your `.env` and `www` into it, and run `./rhino install` there. Your databases are in Docker, so the new folder picks them up.
+If your copy came from a zip file, it can't update itself. Back up, download the new version into a new folder, copy your `.env`, `www`, `sites` and `config` into it, and run `./rhino install` there. Your databases are in Docker, so the new folder picks them up.
 
 ## Upgrading from version 1
 
@@ -144,6 +175,7 @@ Version 1 broke on a real server. Each failure is now designed out, and [tests/s
 | The backup reported success even when the database dump had failed | Every dump is checked, and a failed backup leaves nothing behind |
 | A setting was changed but never took effect | `./rhino set` applies it, and `./rhino doctor` compares the two |
 | Setup took a dozen pasted commands that depended on the right folder and container names | One command, which works from any folder |
+| An update could leave new files unreadable for the services that need them | The private file mode of a backup stays inside the backup, and an update repairs old installs |
 | Changes were published without being tested | Every push is installed and tested on GitHub |
 
 ## License

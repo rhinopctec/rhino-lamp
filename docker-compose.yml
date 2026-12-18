@@ -36,6 +36,10 @@ services:
         target: /var/www/html
         bind: { create_host_path: false }
       - type: bind
+        source: ./sites
+        target: /var/www/sites
+        bind: { create_host_path: false }
+      - type: bind
         source: ./config/php/php.ini
         target: /usr/local/etc/php/conf.d/zz-rhino.ini
         read_only: true
@@ -55,6 +59,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       APACHE_DOCUMENT_ROOT: ${APACHE_DOCUMENT_ROOT:-/var/www/html}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
+      MAIN_DOMAINS: ${MAIN_DOMAINS:-}
       XDEBUG_MODE: ${XDEBUG_MODE:-off}
       MYSQL_HOST: mysql
       MYSQL_DATABASE: ${MYSQL_DATABASE:-app}

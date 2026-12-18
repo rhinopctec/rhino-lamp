@@ -91,6 +91,15 @@ In the Cloudflare dashboard, create a tunnel, run the install command it shows o
 
 ⚠️ Use `127.0.0.1:8081`, not the server's IP. Never point a tunnel at phpMyAdmin.
 
+## Adding more websites
+
+```bash
+cd /root/docker/rhino-lamp
+./rhino site add shop.example.com
+```
+
+✅ It ends with the folder for the website's files and its database name. Put your files in that folder as in step 6, and add the domain to your tunnel as in step 8, with the same URL `127.0.0.1:8081`. The [README](README.md#several-websites) has the details.
+
 ## Opening phpMyAdmin
 
 It signs in as root by itself, so only the server can open it. On your PC, run this, leave the window open, and go to `http://localhost:8801`:

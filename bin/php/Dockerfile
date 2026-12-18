@@ -58,4 +58,6 @@ RUN a2enmod rewrite headers ssl proxy proxy_http remoteip expires deflate \
  && mkdir -p /etc/apache2/ssl
 
 COPY --chmod=0755 healthz.php /opt/rhino/healthz.php
+COPY --chmod=0755 rhino-sessions /usr/local/bin/rhino-sessions
 WORKDIR /var/www/html
+CMD ["sh", "-c", "rhino-sessions; exec apache2-foreground"]
